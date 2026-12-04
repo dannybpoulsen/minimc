@@ -677,10 +677,10 @@ namespace MiniMC {
 	  auto val = ops.defaultValue (*reg->getType ());
 	  regstore.saveValue (*reg,std::move(val));
         }
-	for (auto [_, reg] : frame.local_registers(MiniMC::Model::RegType::Meta)) {
+	/*for (auto [_, reg] : frame.local_registers(MiniMC::Model::RegType::Meta)) {
 	  auto val = ops.defaultValue (*reg->getType ());
 	  regstore.saveValue (*reg,std::move(val));
-        }
+	  }*/
 
         
 	auto eval = MiniMC::VMT::makeEvaluator (valdef,regstore);
