@@ -1,0 +1,301 @@
+#include "minimc/model/linker.hpp"
+
+#include "minimc/model/instructions.hpp"
+
+#include <limits>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace MiniMC::Model {
+  namespace {
+    struct SourceMap {
+      std::unordered_map<std::string, Symbol> symbols;
+      std::unordered_map<std::string, Register_ptr> registers;
+      std::unordered_map<func_t, func_t> function_ids;
+      std::unordered_map<func_t, func_t> heap_ids;
+    };
+
+    struct LinkFailure {
+      LinkError error;
+    };
+
+    void fail(LinkErrorCode code, const std::string& symbol = {}) {
+      throw LinkFailure{LinkError{code, symbol}};
+    }
+
+    bool hasIdentityChanges(const SourceMap& source) {
+      const auto changed = [](const auto& mapping) {
+        return std::ranges::any_of(mapping, [](const auto& entry) {
+          return entry.first != entry.second;
+        });
+      };
+      return changed(source.function_ids) || changed(source.heap_ids);
+    }
+
+    std::string functionName(const Function_ptr& function) {
+      return function->getName();
+    }
+
+    void validateFunctions(const Program& program,
+                           std::unordered_set<std::string>& names,
+                           std::size_t& next_id,
+                           SourceMap& source) {
+      for (const auto& function : program.getFunctions()) {
+        const auto name = functionName(function);
+        if (!names.emplace(name).second) {
+          fail(LinkErrorCode::DuplicateFunction, name);
+        }
+        if (next_id > std::numeric_limits<func_t>::max()) {
+          fail(LinkErrorCode::TooManyFunctions);
+        }
+        if (source.function_ids.contains(function->getID())) {
+          fail(LinkErrorCode::InvalidFunctionReference, name);
+        }
+        source.function_ids.emplace(function->getID(), static_cast<func_t>(next_id++));
+        source.symbols.emplace(name, Symbol::from_string(name));
+      }
+    }
+
+    template<class PointerType>
+    bool remapPointer(PointerType& pointer, const SourceMap& source) {
+      const auto segment = static_cast<PointerSegments>(pointer.segment);
+      const auto old_id = static_cast<func_t>(pointer.base);
+      const std::unordered_map<func_t, func_t>* mapping = nullptr;
+
+      if (segment == PointerSegments::Function || segment == PointerSegments::Location) {
+        mapping = &source.function_ids;
+      } else if (segment == PointerSegments::Heap) {
+        mapping = &source.heap_ids;
+      } else {
+        return false;
+      }
+
+      const auto found = mapping->find(old_id);
+      if (found == mapping->end()) {
+        fail(LinkErrorCode::InvalidFunctionReference, std::to_string(old_id));
+      }
+
+      using Base = decltype(pointer.base);
+      if (found->second > std::numeric_limits<Base>::max()) {
+        fail(LinkErrorCode::InvalidFunctionReference, std::to_string(old_id));
+      }
+      pointer.base = static_cast<Base>(found->second);
+      return true;
+    }
+
+    Value_ptr remapValue(Value& value, const SourceMap& source) {
+      if ((dynamic_cast<AggregateConstant*>(&value) || dynamic_cast<MemoryConstant*>(&value)) &&
+          hasIdentityChanges(source)) {
+        fail(LinkErrorCode::UnsupportedAggregateRelocation);
+      }
+
+      if (auto* symbolic = dynamic_cast<SymbolicConstant*>(&value)) {
+        const auto symbol = symbolic->getValue();
+        const auto found = source.symbols.find(symbol.getFullName());
+        if (found != source.symbols.end()) {
+          auto replacement = SymbolicConstant::make(found->second);
+          replacement->setType(symbolic->getType());
+          return replacement;
+        }
+
+        const auto& data = symbol.getUserData();
+        if (std::holds_alternative<Function_ptr>(data) ||
+            std::holds_alternative<Register_ptr>(data) ||
+            std::holds_alternative<Location_wptr>(data) ||
+            std::holds_alternative<HeapBlock_ptr>(data)) {
+          fail(LinkErrorCode::InvalidFunctionReference, symbol.getFullName());
+        }
+      }
+
+      if (auto* pointer = dynamic_cast<Pointer*>(&value)) {
+        auto value = pointer->getValue();
+        if (remapPointer(value, source)) {
+          auto replacement = Pointer::make(value);
+          replacement->setType(pointer->getType());
+          return replacement;
+        }
+      }
+      if (auto* pointer = dynamic_cast<Pointer32*>(&value)) {
+        auto value = pointer->getValue();
+        if (remapPointer(value, source)) {
+          auto replacement = Pointer32::make(value);
+          replacement->setType(pointer->getType());
+          return replacement;
+        }
+      }
+      return nullptr;
+    }
+
+    InstructionStream copyInstructions(const InstructionStream& instructions,
+                                       const SourceMap& source) {
+      ReplaceFunction replace_register = [&source](Register& reg) -> Register_ptr {
+        const auto found = source.registers.find(reg.getSymbol().getFullName());
+        if (found == source.registers.end()) {
+          fail(LinkErrorCode::InvalidFunctionReference, reg.getSymbol().getFullName());
+        }
+        return found->second;
+      };
+      ValueReplaceFunction replace_value = [&source](Value& value) {
+        return remapValue(value, source);
+      };
+
+      std::vector<Instruction> copied;
+      copied.reserve(std::ranges::distance(instructions));
+      for (const auto& instruction : instructions) {
+        copied.emplace_back(instruction, replace_register, replace_value);
+      }
+      return InstructionStream{copied};
+    }
+
+    CFA copyCFA(const Function_ptr& function,
+                Frame& frame,
+                SourceMap& source) {
+      CFA copied;
+      std::unordered_map<Location_ptr, Location_ptr> locations;
+
+      for (const auto& location : function->getCFA().getLocations()) {
+        auto symbol = frame.makeFresh(location->getSymbol().getName());
+        source.symbols.emplace(location->getSymbol().getFullName(), symbol);
+        auto info = LocationInfo{location->getInfo().getFlags(), frame, location->getInfo().getSource()};
+        locations.emplace(location, copied.makeLocation(std::move(symbol), info));
+      }
+
+      copied.setInitial(locations.at(function->getCFA().getInitialLocation()));
+      for (const auto& edge : function->getCFA().getEdges()) {
+        copied.makeEdge(locations.at(edge->getFrom()),
+                        locations.at(edge->getTo()),
+                        copyInstructions(edge->getInstructions(), source),
+                        edge->isPhi());
+      }
+      return copied;
+    }
+
+    void copyRootRegisters(const Program& original,
+                           Program& linked,
+                           SourceMap& source,
+                           std::size_t source_index) {
+      for (const auto& [symbol, reg] : original.getRootFrame().local_registers()) {
+        auto name = "source" + std::to_string(source_index) + "_" + symbol.getName();
+        auto copied = linked.getRootFrame().makeRegister(name, reg->getType(), reg->getRegType());
+        source.symbols.emplace(symbol.getFullName(), copied->getSymbol());
+        source.registers.emplace(symbol.getFullName(), copied);
+      }
+    }
+
+    void copyHeapMap(const Program& original,
+                     Program& linked,
+                     SourceMap& source,
+                     std::size_t& next_heap) {
+      for (auto& block : original.getHeapLayout().blocks()) {
+        if (next_heap > std::numeric_limits<func_t>::max()) {
+          fail(LinkErrorCode::TooManyHeapBlocks);
+        }
+        const auto old_base = static_cast<func_t>(block.baseobj->getValue().base);
+        if (!source.heap_ids.emplace(old_base, static_cast<func_t>(next_heap++)).second) {
+          fail(LinkErrorCode::InvalidFunctionReference, std::to_string(old_base));
+        }
+        auto symbol = linked.getRootFrame().makeFresh(block.getSymbol().getName());
+        source.symbols.emplace(block.getSymbol().getFullName(), std::move(symbol));
+      }
+    }
+
+    void copyHeap(const Program& original, Program& linked, const SourceMap& source) {
+      for (auto& block : original.getHeapLayout().blocks()) {
+        const auto old_pointer = block.baseobj->getValue();
+        const auto new_base = source.heap_ids.at(static_cast<func_t>(old_pointer.base));
+        auto pointer = old_pointer;
+        pointer.base = new_base;
+        auto value = block.value ? remapValue(*block.value, source) : nullptr;
+        if (!value) {
+          value = block.value;
+        }
+        auto heap_register = block.heap_register;
+        if (heap_register) {
+          heap_register = source.registers.at(heap_register->getSymbol().getFullName());
+        }
+        linked.getHeapLayout().addBlock(
+            source.symbols.at(block.getSymbol().getFullName()),
+            pointer,
+            static_cast<offset_t>(block.size->getValue()),
+            heap_register,
+            std::move(value));
+      }
+    }
+
+    Function_ptr copyFunction(const Function_ptr& function,
+                              Program& linked,
+                              SourceMap& source,
+                              std::size_t target_id) {
+      auto frame = linked.getRootFrame().create("__link_function_" + std::to_string(target_id));
+      for (const auto& [symbol, reg] : function->getFrame().local_registers()) {
+        auto copied = frame.makeRegister(symbol.getName(), reg->getType(), reg->getRegType());
+        source.symbols.emplace(symbol.getFullName(), copied->getSymbol());
+        source.registers.emplace(symbol.getFullName(), copied);
+      }
+
+      std::vector<Symbol> parameters;
+      parameters.reserve(function->getParameters().size());
+      for (const auto& parameter : function->getParameters()) {
+        const auto found = source.symbols.find(parameter.getFullName());
+        if (found == source.symbols.end()) {
+          fail(LinkErrorCode::InvalidFunctionReference, parameter.getFullName());
+        }
+        parameters.push_back(found->second);
+      }
+
+      auto cfg = copyCFA(function, frame, source);
+      auto function_symbol = source.symbols.at(functionName(function));
+      return linked.addFunction(function_symbol,
+                                parameters,
+                                function->getReturnType(),
+                                std::move(cfg),
+                                function->isVarArgs(),
+                                frame);
+    }
+
+    void copyEntryPoints(const Program& original, Program& linked, const SourceMap& source) {
+      for (const auto& entry : original.getEntryPoints()) {
+        const auto found = source.symbols.find(entry.getFullName());
+        if (found == source.symbols.end() ||
+            !std::holds_alternative<Function_ptr>(found->second.getUserData())) {
+          fail(LinkErrorCode::InvalidFunctionReference, entry.getFullName());
+        }
+        linked.addEntryPoint(found->second);
+      }
+    }
+  }
+
+  std::expected<Program_ptr, LinkError> linkPrograms(const Program& first, const Program& second) {
+    try {
+      auto linked = std::make_shared<Program>(Frame{"linked"});
+      SourceMap first_map;
+      SourceMap second_map;
+      std::unordered_set<std::string> function_names;
+      std::size_t next_function = 0;
+      validateFunctions(first, function_names, next_function, first_map);
+      validateFunctions(second, function_names, next_function, second_map);
+
+      std::size_t next_heap = 1;
+      copyRootRegisters(first, *linked, first_map, 0);
+      copyRootRegisters(second, *linked, second_map, 1);
+      copyHeapMap(first, *linked, first_map, next_heap);
+      copyHeapMap(second, *linked, second_map, next_heap);
+
+      std::size_t target_id = 0;
+      for (const auto& function : first.getFunctions()) {
+        copyFunction(function, *linked, first_map, target_id++);
+      }
+      for (const auto& function : second.getFunctions()) {
+        copyFunction(function, *linked, second_map, target_id++);
+      }
+
+      copyHeap(first, *linked, first_map);
+      copyHeap(second, *linked, second_map);
+      copyEntryPoints(first, *linked, first_map);
+      copyEntryPoints(second, *linked, second_map);
+      return linked;
+    } catch (const LinkFailure& failure) {
+      return std::unexpected{failure.error};
+    }
+  }
+}

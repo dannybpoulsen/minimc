@@ -103,10 +103,14 @@ namespace MiniMC {
     }
     
     //Copy Consructor with Replacement :-)
-    Instruction::Instruction (const Instruction& oth, ReplaceFunction replace)  : internal(oth.internal) {
-      internal = oth.visit([replace](auto& tc) -> Instruction_internal {
+    Instruction::Instruction (const Instruction& oth, ReplaceFunction replace)
+      : Instruction(oth, std::move(replace), {}) {}
+
+    Instruction::Instruction (const Instruction& oth, ReplaceFunction replace, ValueReplaceFunction replaceValue)
+      : internal(oth.internal) {
+      internal = oth.visit([replace, replaceValue](auto& tc) -> Instruction_internal {
 	if constexpr (hasOperands<tc.getOpcode ()>) {
-	  return TInstruction<tc.getOpcode ()>(typename VMInstructionData<tc.getOpcode ()>::Content (tc.getOps (), replace));
+	  return TInstruction<tc.getOpcode ()>(typename VMInstructionData<tc.getOpcode ()>::Content (tc.getOps (), Replacer{replace, replaceValue}));
 	}
 	else {
 	  return TInstruction<tc.getOpcode ()>(); 

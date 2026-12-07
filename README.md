@@ -4,6 +4,8 @@ MiniMC is a model-checking tool for analyzing program behavior and reachability.
 
 The C++23 project includes input front ends for MiniMC's own format, LLVM, and Whiley, plus program modeling, configurable analyses (CPAs), reachability algorithms, a simulator, and a virtual machine.
 
+At the model level, `linkPrograms` combines two complete programs into a new program. It preserves distinct fully qualified function names, rejects duplicate fully qualified names, and remaps function and heap identities in references and entry points. Linking does not modify either input; failures are returned as `LinkError`. Packed aggregate or memory initializers are rejected if identity remapping would require relocating references embedded in their raw bytes.
+
 ## Configurable program analyses
 
 MiniMC uses configurable program analyses (CPAs) to define how program states and transitions are represented and evaluated. The `mc` command supports these analysis modes:

@@ -22,6 +22,7 @@ enum class PseudoInstructionCode {
 
 
 using ReplaceFunction = std::function<MiniMC::Model::Register_ptr(MiniMC::Model::Register&)>;
+using ValueReplaceFunction = std::function<MiniMC::Model::Value_ptr(MiniMC::Model::Value&)>;
 
 template<InstructionCode>
 struct InstructionData {};
@@ -42,7 +43,7 @@ struct InstructionData {};
 
 struct Replacer {
 public:
-   Replacer (ReplaceFunction re) : replacer(re) {}
+   Replacer (ReplaceFunction re, ValueReplaceFunction value_replacer = {}) : replacer(re), value_replacer(value_replacer) {}
 
    Value_ptr Replace (Value_ptr& ptr ) const {
 
@@ -75,6 +76,8 @@ public:
   }
 
   Register_ptr Replace (const Register_ptr& reg) const {
+   if (!reg)
+     return nullptr;
    auto replacement = replacer(*reg);
    return replacement ? replacement : reg;
   }
@@ -87,10 +90,20 @@ public:
 
    template<class T>
    Value_ptr operator() (T& t) const requires (MiniMC::Model::is_root<T>) {
+	if (value_replacer) {
+	  auto replacement = value_replacer(t);
+	  if (replacement)
+	    return replacement;
+	}
 	return t.shared_from_this();
    }
       	
    Value_ptr operator() (SymbolicConstant& r) const {
+    if (value_replacer) {
+      auto replacement = value_replacer(r);
+      if (replacement)
+        return replacement;
+    }
     auto symbol = r.getValue();
     if (std::holds_alternative<MiniMC::Model::Register_ptr>(symbol.getUserData())) {
       auto reg = std::get<MiniMC::Model::Register_ptr>(symbol.getUserData());
@@ -134,6 +147,7 @@ public:
 
 private:
   ReplaceFunction replacer;
+  ValueReplaceFunction value_replacer;
 };
 
 
@@ -317,6 +331,7 @@ template<VMInstructionCode>
       
       //Copy Consructor with Replacement :-)
       Instruction (const Instruction&, ReplaceFunction);
+      Instruction (const Instruction&, ReplaceFunction, ValueReplaceFunction);
 
 
 {% macro reg_instruction(i) %}

@@ -1,4 +1,4 @@
-add_library (model SHARED cfg.cpp types.cpp variables.cpp program.cpp instructions.cpp  output.cpp symbol.cpp structurechecker.cpp expression_simplifier.cpp expression_simplifier_cast.cpp expression_simplifier_cast.cpp expression_simplifier_comp.cpp expression_simplifier_TAC.cpp VIL.cpp registers.cpp)
+add_library (model SHARED cfg.cpp types.cpp variables.cpp program.cpp linker.cpp instructions.cpp  output.cpp symbol.cpp structurechecker.cpp expression_simplifier.cpp expression_simplifier_cast.cpp expression_simplifier_cast.cpp expression_simplifier_comp.cpp expression_simplifier_TAC.cpp VIL.cpp registers.cpp)
 target_include_directories (model PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:/include> )
 target_link_libraries (model PUBLIC util   host)
 
@@ -19,6 +19,7 @@ target_sources(model
       	  ${PROJECT_SOURCE_DIR}/include/minimc/model/edge.hpp
        	  ${PROJECT_SOURCE_DIR}/include/minimc/model/heaplayout.hpp
 	  ${PROJECT_SOURCE_DIR}/include/minimc/model/instructions.hpp
+	  ${PROJECT_SOURCE_DIR}/include/minimc/model/linker.hpp
 	  ${PROJECT_SOURCE_DIR}/include/minimc/model/location.hpp
 	  ${PROJECT_SOURCE_DIR}/include/minimc/model/source.hpp
 	  ${PROJECT_SOURCE_DIR}/include/minimc/model/symbol.hpp
@@ -35,5 +36,4 @@ target_sources(model
 	  ${PROJECT_SOURCE_DIR}/include/minimc/model/modifications/splitasserts.hpp
 	 	
 	  )
-
 
