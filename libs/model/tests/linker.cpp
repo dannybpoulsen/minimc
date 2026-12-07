@@ -86,6 +86,59 @@ TEST_CASE("linking rejects duplicate fully qualified function names") {
   CHECK(result.error().symbol == "same:work");
 }
 
+TEST_CASE("ProgramLinker accumulates programs one at a time") {
+  Program first{Frame{"sequence_a"}};
+  Program second{Frame{"sequence_b"}};
+  Program third{Frame{"sequence_c"}};
+  addFunction(first, "work");
+  auto second_work = addFunction(second, "work");
+  addFunction(third, "work");
+  auto numeric_target = Pointer::make(pointer_t::makeFunctionPointer(0));
+  numeric_target->setType(PointerType::get());
+  addFunction(third, "numeric_caller", numeric_target);
+  auto external_target = SymbolicConstant::make(second.getRootFrame().resolve("work").value());
+  external_target->setType(PointerType::get());
+  addFunction(third, "symbolic_caller", external_target);
+
+  ProgramLinker linker;
+  auto& chained = linker.addProgram(first).addProgram(second).addProgram(third);
+  CHECK(&chained == &linker);
+
+  auto result = linker.link();
+  REQUIRE(result);
+  REQUIRE(result.value()->getFunctions().size() == 5);
+  CHECK(result.value()->getFunction(0)->getName() == "sequence_a:work");
+  CHECK(result.value()->getFunction(1)->getName() == "sequence_b:work");
+  CHECK(result.value()->getFunction(2)->getName() == "sequence_c:work");
+  const auto& numeric_call = result.value()->getFunction(3)->getCFA().getEdges().front()
+                                 ->getInstructions().begin()->getAs<VMInstructionCode::Call>();
+  const auto numeric_value = std::dynamic_pointer_cast<Pointer>(numeric_call.getOps().function);
+  REQUIRE(numeric_value);
+  CHECK(numeric_value->getValue().base == result.value()->getFunction(2)->getID());
+  const auto& symbolic_call = result.value()->getFunction(4)->getCFA().getEdges().front()
+                                  ->getInstructions().begin()->getAs<VMInstructionCode::Call>();
+  const auto symbolic_value = std::dynamic_pointer_cast<SymbolicConstant>(symbolic_call.getOps().function);
+  REQUIRE(symbolic_value);
+  REQUIRE(std::holds_alternative<Function_ptr>(symbolic_value->getValue().getUserData()));
+  CHECK(std::get<Function_ptr>(symbolic_value->getValue().getUserData())->getID() ==
+        result.value()->getFunction(1)->getID());
+  CHECK(std::get<Function_ptr>(second.getRootFrame().resolve("work")->getUserData()) == second_work);
+}
+
+TEST_CASE("ProgramLinker supports empty and single-program inputs") {
+  Program empty;
+  auto empty_result = ProgramLinker{}.link();
+  REQUIRE(empty_result);
+  CHECK(empty_result.value()->getFunctions().empty());
+
+  addFunction(empty, "main");
+  ProgramLinker linker;
+  auto result = linker.addProgram(empty).link();
+  REQUIRE(result);
+  REQUIRE(result.value()->getFunctions().size() == 1);
+  CHECK(result.value()->getFunction(0)->getName() == "prgm:main");
+}
+
 TEST_CASE("linking reports references to missing function IDs") {
   Program first{Frame{"caller"}};
   Program second{Frame{"empty"}};

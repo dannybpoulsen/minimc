@@ -4,7 +4,15 @@ MiniMC is a model-checking tool for analyzing program behavior and reachability.
 
 The C++23 project includes input front ends for MiniMC's own format, LLVM, and Whiley, plus program modeling, configurable analyses (CPAs), reachability algorithms, a simulator, and a virtual machine.
 
-At the model level, `linkPrograms` combines two complete programs into a new program. It preserves distinct fully qualified function names, rejects duplicate fully qualified names, and remaps function and heap identities in references and entry points. Linking does not modify either input; failures are returned as `LinkError`. Packed aggregate or memory initializers are rejected if identity remapping would require relocating references embedded in their raw bytes.
+At the model level, `ProgramLinker` accumulates complete programs with `addProgram` and combines them with `link()`. It preserves distinct fully qualified function names, rejects duplicate fully qualified names, and remaps function and heap identities in references and entry points. Symbolic function references can resolve against any added program; numeric IDs are interpreted within their source program. Programs are referenced, not owned, and must remain alive while the linker is used. Linking does not modify its inputs; failures are returned as `LinkError`. The two-input `linkPrograms` function remains available as a convenience wrapper. Packed aggregate or memory initializers are rejected if identity remapping would require relocating references embedded in their raw bytes.
+
+The `minimc-link` executable links input files using MiniMC's command plugin system. The first file is positional; additional files are supplied as a multi-token option:
+
+```sh
+minimc-link first.mmc --link.inputs second.mmc third.mmc
+```
+
+It validates and transforms each input using the selected MiniMC options, then writes the linked program to standard output. The same `link` plugin is also available as `minimc first.mmc link --link.inputs second.mmc`.
 
 ## Configurable program analyses
 

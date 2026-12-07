@@ -442,6 +442,8 @@ namespace MiniMC {
       }
 
       virtual LoadResult readFromBuffer(std::unique_ptr<llvm::MemoryBuffer>& buffer, MiniMC::Support::Messager& mess) {
+        function2symb.clear();
+        nextHeap = 0;
         MiniMC::Model::Program prgm;
         auto sp_reg = prgm.getRootFrame().makeRegister("sp", MiniMC::Model::PointerType::get(),
                                                        MiniMC::Model::RegType::CPU);

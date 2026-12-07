@@ -1,9 +1,7 @@
 #include "minimc/model/output.hpp"
 #include "plugin.hpp"
+#include "program_processing.hpp"
 #include "minimc/support/localisation.hpp"
-#include "minimc/model/checkers/typechecker.hpp"
-#include "minimc/model/checkers/structuralchecker.hpp"
-#include "minimc/model/modifications/modifications.hpp"
 #include "minimc/support/feedback.hpp"
 #include <boost/program_options.hpp>
 #include <functional>
@@ -19,20 +17,6 @@
 #include "options.hpp"
 
 namespace po = boost::program_options;
-
-MiniMC::Model::Program transformProgram (MiniMC::Model::Program&& prgm, const transform_options& options, MiniMC::Support::Messager& mess) {
-  MiniMC::Model::Modifications::ProgramManager manager;
-  using namespace  MiniMC::Model::Modifications;
-  
-  //manager.add<SplitAsserts> ();
-   if (options.loadasserts) {
-     manager.add<InstrumentLoads> ();
-  }
-  if (options.lower_phi) {
-    manager.add<LowerPhi> ();
-  }
-  return manager (std::move(prgm));
-}
 
 MiniMC::Support::Messager setupMessager () {
   MiniMC::Support::MessagePipelineBuilder builder;
@@ -51,7 +35,7 @@ MiniMC::Support::Interactor setupInteractor (const SetupOptions& opt) {
       
 }
 
-int main(int argc, char* argv[]) {
+int runMiniMC(int argc, char* argv[], bool linkCommand = false) {
   
   std::string input;
   std::string subcommand;
@@ -60,7 +44,30 @@ int main(int argc, char* argv[]) {
   try {
   
     SetupOptions options;
+    std::vector<std::string> link_arguments;
+    std::vector<char*> link_argv;
+    if (linkCommand) {
+      link_arguments.reserve(static_cast<std::size_t>(argc) + 1);
+      link_arguments.emplace_back(argv[0]);
+      if (argc > 1) {
+        link_arguments.emplace_back(argv[1]);
+      }
+      link_arguments.emplace_back("link");
+      for (int i = 2; i < argc; ++i) {
+        link_arguments.emplace_back(argv[i]);
+      }
+      link_argv.reserve(link_arguments.size());
+      for (auto& argument : link_arguments) {
+        link_argv.push_back(argument.data());
+      }
+      argc = static_cast<int>(link_argv.size());
+      argv = link_argv.data();
+    }
+
     bool ok = parseOptions(argc, argv, options);
+    if (!ok && options.help) {
+      return static_cast<int>(MiniMC::Host::ExitCodes::AllGood);
+    }
 
     
     
@@ -75,9 +82,7 @@ int main(int argc, char* argv[]) {
       if(loadres) {
 	MiniMC::Model::Program prgm = std::move(loadres.value());
 	
-	if (!MiniMC::Model::Checkers::TypeChecker{messager}.Check (prgm) ||
-	    !MiniMC::Model::Checkers::StructuralChecker{messager}.Check (prgm)
-	    ) {
+	if (!checkProgram(prgm, messager)) {
 	  return -1;
 	}
 	MiniMC::Model::Program prgm2 = transformProgram (std::move(prgm),options.transform, messager);
@@ -106,5 +111,12 @@ int main(int argc, char* argv[]) {
     messager << MiniMC::Support::TError {e.what ()};
     return static_cast<int>(MiniMC::Host::ExitCodes::RuntimeError); 
   }
-  
+
+  return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
 }
+
+#ifndef MINIMC_LINK_DRIVER
+int main(int argc, char* argv[]) {
+  return runMiniMC(argc, argv);
+}
+#endif

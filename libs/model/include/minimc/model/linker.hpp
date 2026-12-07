@@ -4,7 +4,9 @@
 #include "minimc/model/program.hpp"
 
 #include <expected>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace MiniMC::Model {
 
@@ -19,6 +21,18 @@ namespace MiniMC::Model {
   struct LinkError {
     LinkErrorCode code;
     std::string symbol;
+  };
+
+  class ProgramLinker {
+  public:
+    // Programs are referenced, not owned; keep them alive while using this linker.
+    ProgramLinker& addProgram(const Program& program);
+    // Function/location/heap IDs in numeric references are source-local.
+    // Symbolic function references can resolve against any added program.
+    std::expected<Program_ptr, LinkError> link() const;
+
+  private:
+    std::vector<std::reference_wrapper<const Program>> programs;
   };
 
   // Links two complete programs without modifying either input. Duplicate

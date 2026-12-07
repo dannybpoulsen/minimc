@@ -3,6 +3,7 @@
 #include "minimc/model/instructions.hpp"
 
 #include <limits>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -39,7 +40,8 @@ namespace MiniMC::Model {
     void validateFunctions(const Program& program,
                            std::unordered_set<std::string>& names,
                            std::size_t& next_id,
-                           SourceMap& source) {
+                           SourceMap& source,
+                           std::unordered_map<std::string, Symbol>& function_symbols) {
       for (const auto& function : program.getFunctions()) {
         const auto name = functionName(function);
         if (!names.emplace(name).second) {
@@ -52,7 +54,9 @@ namespace MiniMC::Model {
           fail(LinkErrorCode::InvalidFunctionReference, name);
         }
         source.function_ids.emplace(function->getID(), static_cast<func_t>(next_id++));
-        source.symbols.emplace(name, Symbol::from_string(name));
+        auto symbol = Symbol::from_string(name);
+        source.symbols.emplace(name, symbol);
+        function_symbols.emplace(name, std::move(symbol));
       }
     }
 
@@ -83,7 +87,9 @@ namespace MiniMC::Model {
       return true;
     }
 
-    Value_ptr remapValue(Value& value, const SourceMap& source) {
+    Value_ptr remapValue(Value& value,
+                         const SourceMap& source,
+                         const std::unordered_map<std::string, Symbol>& function_symbols) {
       if ((dynamic_cast<AggregateConstant*>(&value) || dynamic_cast<MemoryConstant*>(&value)) &&
           hasIdentityChanges(source)) {
         fail(LinkErrorCode::UnsupportedAggregateRelocation);
@@ -91,7 +97,7 @@ namespace MiniMC::Model {
 
       if (auto* symbolic = dynamic_cast<SymbolicConstant*>(&value)) {
         const auto symbol = symbolic->getValue();
-        const auto found = source.symbols.find(symbol.getFullName());
+        auto found = source.symbols.find(symbol.getFullName());
         if (found != source.symbols.end()) {
           auto replacement = SymbolicConstant::make(found->second);
           replacement->setType(symbolic->getType());
@@ -99,6 +105,15 @@ namespace MiniMC::Model {
         }
 
         const auto& data = symbol.getUserData();
+        if (std::holds_alternative<Function_ptr>(data)) {
+          const auto function = std::get<Function_ptr>(data);
+          const auto external = function_symbols.find(function->getName());
+          if (external != function_symbols.end()) {
+            auto replacement = SymbolicConstant::make(external->second);
+            replacement->setType(symbolic->getType());
+            return replacement;
+          }
+        }
         if (std::holds_alternative<Function_ptr>(data) ||
             std::holds_alternative<Register_ptr>(data) ||
             std::holds_alternative<Location_wptr>(data) ||
@@ -127,7 +142,8 @@ namespace MiniMC::Model {
     }
 
     InstructionStream copyInstructions(const InstructionStream& instructions,
-                                       const SourceMap& source) {
+                                       const SourceMap& source,
+                                       const std::unordered_map<std::string, Symbol>& function_symbols) {
       ReplaceFunction replace_register = [&source](Register& reg) -> Register_ptr {
         const auto found = source.registers.find(reg.getSymbol().getFullName());
         if (found == source.registers.end()) {
@@ -135,8 +151,8 @@ namespace MiniMC::Model {
         }
         return found->second;
       };
-      ValueReplaceFunction replace_value = [&source](Value& value) {
-        return remapValue(value, source);
+      ValueReplaceFunction replace_value = [&source, &function_symbols](Value& value) {
+        return remapValue(value, source, function_symbols);
       };
 
       std::vector<Instruction> copied;
@@ -149,7 +165,8 @@ namespace MiniMC::Model {
 
     CFA copyCFA(const Function_ptr& function,
                 Frame& frame,
-                SourceMap& source) {
+                SourceMap& source,
+                const std::unordered_map<std::string, Symbol>& function_symbols) {
       CFA copied;
       std::unordered_map<Location_ptr, Location_ptr> locations;
 
@@ -164,7 +181,7 @@ namespace MiniMC::Model {
       for (const auto& edge : function->getCFA().getEdges()) {
         copied.makeEdge(locations.at(edge->getFrom()),
                         locations.at(edge->getTo()),
-                        copyInstructions(edge->getInstructions(), source),
+                        copyInstructions(edge->getInstructions(), source, function_symbols),
                         edge->isPhi());
       }
       return copied;
@@ -199,13 +216,16 @@ namespace MiniMC::Model {
       }
     }
 
-    void copyHeap(const Program& original, Program& linked, const SourceMap& source) {
+    void copyHeap(const Program& original,
+                  Program& linked,
+                  const SourceMap& source,
+                  const std::unordered_map<std::string, Symbol>& function_symbols) {
       for (auto& block : original.getHeapLayout().blocks()) {
         const auto old_pointer = block.baseobj->getValue();
         const auto new_base = source.heap_ids.at(static_cast<func_t>(old_pointer.base));
         auto pointer = old_pointer;
         pointer.base = new_base;
-        auto value = block.value ? remapValue(*block.value, source) : nullptr;
+        auto value = block.value ? remapValue(*block.value, source, function_symbols) : nullptr;
         if (!value) {
           value = block.value;
         }
@@ -225,6 +245,7 @@ namespace MiniMC::Model {
     Function_ptr copyFunction(const Function_ptr& function,
                               Program& linked,
                               SourceMap& source,
+                              const std::unordered_map<std::string, Symbol>& function_symbols,
                               std::size_t target_id) {
       auto frame = linked.getRootFrame().create("__link_function_" + std::to_string(target_id));
       for (const auto& [symbol, reg] : function->getFrame().local_registers()) {
@@ -243,7 +264,7 @@ namespace MiniMC::Model {
         parameters.push_back(found->second);
       }
 
-      auto cfg = copyCFA(function, frame, source);
+      auto cfg = copyCFA(function, frame, source, function_symbols);
       auto function_symbol = source.symbols.at(functionName(function));
       return linked.addFunction(function_symbol,
                                 parameters,
@@ -263,39 +284,57 @@ namespace MiniMC::Model {
         linked.addEntryPoint(found->second);
       }
     }
+
+    std::expected<Program_ptr, LinkError> linkProgramSequence(const std::vector<const Program*>& programs) {
+      try {
+        auto linked = std::make_shared<Program>(Frame{"linked"});
+        std::vector<SourceMap> source_maps(programs.size());
+        std::unordered_set<std::string> function_names;
+        std::unordered_map<std::string, Symbol> function_symbols;
+        std::size_t next_function = 0;
+        for (std::size_t i = 0; i < programs.size(); ++i) {
+          validateFunctions(*programs[i], function_names, next_function, source_maps[i], function_symbols);
+        }
+
+        std::size_t next_heap = 1;
+        for (std::size_t i = 0; i < programs.size(); ++i) {
+          copyRootRegisters(*programs[i], *linked, source_maps[i], i);
+          copyHeapMap(*programs[i], *linked, source_maps[i], next_heap);
+        }
+
+        std::size_t target_id = 0;
+        for (std::size_t i = 0; i < programs.size(); ++i) {
+          for (const auto& function : programs[i]->getFunctions()) {
+            copyFunction(function, *linked, source_maps[i], function_symbols, target_id++);
+          }
+        }
+
+        for (std::size_t i = 0; i < programs.size(); ++i) {
+          copyHeap(*programs[i], *linked, source_maps[i], function_symbols);
+          copyEntryPoints(*programs[i], *linked, source_maps[i]);
+        }
+        return linked;
+      } catch (const LinkFailure& failure) {
+        return std::unexpected{failure.error};
+      }
+    }
+  }
+
+  ProgramLinker& ProgramLinker::addProgram(const Program& program) {
+    programs.emplace_back(program);
+    return *this;
+  }
+
+  std::expected<Program_ptr, LinkError> ProgramLinker::link() const {
+    std::vector<const Program*> sources;
+    sources.reserve(programs.size());
+    for (const auto& program : programs) {
+      sources.push_back(&program.get());
+    }
+    return linkProgramSequence(sources);
   }
 
   std::expected<Program_ptr, LinkError> linkPrograms(const Program& first, const Program& second) {
-    try {
-      auto linked = std::make_shared<Program>(Frame{"linked"});
-      SourceMap first_map;
-      SourceMap second_map;
-      std::unordered_set<std::string> function_names;
-      std::size_t next_function = 0;
-      validateFunctions(first, function_names, next_function, first_map);
-      validateFunctions(second, function_names, next_function, second_map);
-
-      std::size_t next_heap = 1;
-      copyRootRegisters(first, *linked, first_map, 0);
-      copyRootRegisters(second, *linked, second_map, 1);
-      copyHeapMap(first, *linked, first_map, next_heap);
-      copyHeapMap(second, *linked, second_map, next_heap);
-
-      std::size_t target_id = 0;
-      for (const auto& function : first.getFunctions()) {
-        copyFunction(function, *linked, first_map, target_id++);
-      }
-      for (const auto& function : second.getFunctions()) {
-        copyFunction(function, *linked, second_map, target_id++);
-      }
-
-      copyHeap(first, *linked, first_map);
-      copyHeap(second, *linked, second_map);
-      copyEntryPoints(first, *linked, first_map);
-      copyEntryPoints(second, *linked, second_map);
-      return linked;
-    } catch (const LinkFailure& failure) {
-      return std::unexpected{failure.error};
-    }
+    return ProgramLinker{}.addProgram(first).addProgram(second).link();
   }
 }

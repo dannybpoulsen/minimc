@@ -33,7 +33,7 @@ struct SetupOptions {
   std::size_t timeout{0};
   
   Command* command = nullptr;
-  bool help;
+  bool help{false};
   std::string outputname = "";
 };
 

@@ -120,7 +120,7 @@ void addCommandOptions (po::options_description& general) {
 
 bool parseOptions(int argc, char* argv[], SetupOptions& opt)  {
   
-  bool help;
+  bool help = false;
 
   po::options_description options("MiniMC");
   po::options_description general("General");
@@ -157,6 +157,7 @@ bool parseOptions(int argc, char* argv[], SetupOptions& opt)  {
     }
 
     if (help){
+      opt.help = true;
       printBanner(std::cerr);
       std::cerr << "Usage: " << MiniMC::Support::Version::TOOLNAME << "[OPTIONS] INPUT SUBCOMMAND" << std::endl;
       std::cerr << general << std::endl;
