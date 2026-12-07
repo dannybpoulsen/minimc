@@ -37,7 +37,16 @@ namespace MiniMC::Model {
       return function->getName();
     }
 
+    std::string linkedFunctionName(const Function_ptr& function, std::size_t source_index) {
+      const auto& name = function->getName();
+      const auto delimiter = name.rfind(':');
+      const auto local_name = delimiter == std::string::npos ? name : name.substr(delimiter + 1);
+      return "source" + std::to_string(source_index) + "_" + local_name;
+    }
+
     void validateFunctions(const Program& program,
+                           Program& linked,
+                           std::size_t source_index,
                            std::unordered_set<std::string>& names,
                            std::size_t& next_id,
                            SourceMap& source,
@@ -54,7 +63,7 @@ namespace MiniMC::Model {
           fail(LinkErrorCode::InvalidFunctionReference, name);
         }
         source.function_ids.emplace(function->getID(), static_cast<func_t>(next_id++));
-        auto symbol = Symbol::from_string(name);
+        auto symbol = linked.getRootFrame().makeFresh(linkedFunctionName(function, source_index));
         source.symbols.emplace(name, symbol);
         function_symbols.emplace(name, std::move(symbol));
       }
@@ -245,9 +254,9 @@ namespace MiniMC::Model {
     Function_ptr copyFunction(const Function_ptr& function,
                               Program& linked,
                               SourceMap& source,
-                              const std::unordered_map<std::string, Symbol>& function_symbols,
-                              std::size_t target_id) {
-      auto frame = linked.getRootFrame().create("__link_function_" + std::to_string(target_id));
+                              const std::unordered_map<std::string, Symbol>& function_symbols) {
+      auto function_symbol = source.symbols.at(functionName(function));
+      auto frame = linked.getRootFrame().create(function_symbol.getName());
       for (const auto& [symbol, reg] : function->getFrame().local_registers()) {
         auto copied = frame.makeRegister(symbol.getName(), reg->getType(), reg->getRegType());
         source.symbols.emplace(symbol.getFullName(), copied->getSymbol());
@@ -265,7 +274,6 @@ namespace MiniMC::Model {
       }
 
       auto cfg = copyCFA(function, frame, source, function_symbols);
-      auto function_symbol = source.symbols.at(functionName(function));
       return linked.addFunction(function_symbol,
                                 parameters,
                                 function->getReturnType(),
@@ -293,7 +301,8 @@ namespace MiniMC::Model {
         std::unordered_map<std::string, Symbol> function_symbols;
         std::size_t next_function = 0;
         for (std::size_t i = 0; i < programs.size(); ++i) {
-          validateFunctions(*programs[i], function_names, next_function, source_maps[i], function_symbols);
+          validateFunctions(
+              *programs[i], *linked, i, function_names, next_function, source_maps[i], function_symbols);
         }
 
         std::size_t next_heap = 1;
@@ -302,10 +311,9 @@ namespace MiniMC::Model {
           copyHeapMap(*programs[i], *linked, source_maps[i], next_heap);
         }
 
-        std::size_t target_id = 0;
         for (std::size_t i = 0; i < programs.size(); ++i) {
           for (const auto& function : programs[i]->getFunctions()) {
-            copyFunction(function, *linked, source_maps[i], function_symbols, target_id++);
+            copyFunction(function, *linked, source_maps[i], function_symbols);
           }
         }
 

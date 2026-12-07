@@ -50,8 +50,16 @@ TEST_CASE("linking preserves distinct qualified function names and remaps IDs") 
   REQUIRE(result);
   const auto& linked = *result.value();
   REQUIRE(linked.getFunctions().size() == 5);
-  CHECK(linked.getFunction(0)->getName() == "first:work");
-  CHECK(linked.getFunction(1)->getName() == "second:work");
+  CHECK(linked.getFunction(0)->getName() == "linked:source0_work");
+  CHECK(linked.getFunction(1)->getName() == "linked:source1_work");
+  const auto first_function_symbol = linked.getRootFrame().resolve("source0_work");
+  REQUIRE(first_function_symbol);
+  REQUIRE(std::holds_alternative<Function_ptr>(first_function_symbol->getUserData()));
+  CHECK(std::get<Function_ptr>(first_function_symbol->getUserData()) == linked.getFunction(0));
+  const auto second_function_symbol = linked.getRootFrame().resolve("source1_work");
+  REQUIRE(second_function_symbol);
+  REQUIRE(std::holds_alternative<Function_ptr>(second_function_symbol->getUserData()));
+  CHECK(std::get<Function_ptr>(second_function_symbol->getUserData()) == linked.getFunction(1));
   CHECK(linked.getEntryPoints().size() == 5);
   CHECK(std::get<Function_ptr>(linked.getEntryPoints()[0].getUserData())->getID() == 0);
   CHECK(std::get<Function_ptr>(linked.getEntryPoints()[1].getUserData())->getID() == 1);
@@ -107,9 +115,9 @@ TEST_CASE("ProgramLinker accumulates programs one at a time") {
   auto result = linker.link();
   REQUIRE(result);
   REQUIRE(result.value()->getFunctions().size() == 5);
-  CHECK(result.value()->getFunction(0)->getName() == "sequence_a:work");
-  CHECK(result.value()->getFunction(1)->getName() == "sequence_b:work");
-  CHECK(result.value()->getFunction(2)->getName() == "sequence_c:work");
+  CHECK(result.value()->getFunction(0)->getName() == "linked:source0_work");
+  CHECK(result.value()->getFunction(1)->getName() == "linked:source1_work");
+  CHECK(result.value()->getFunction(2)->getName() == "linked:source2_work");
   const auto& numeric_call = result.value()->getFunction(3)->getCFA().getEdges().front()
                                  ->getInstructions().begin()->getAs<VMInstructionCode::Call>();
   const auto numeric_value = std::dynamic_pointer_cast<Pointer>(numeric_call.getOps().function);
@@ -136,7 +144,36 @@ TEST_CASE("ProgramLinker supports empty and single-program inputs") {
   auto result = linker.addProgram(empty).link();
   REQUIRE(result);
   REQUIRE(result.value()->getFunctions().size() == 1);
-  CHECK(result.value()->getFunction(0)->getName() == "prgm:main");
+  CHECK(result.value()->getFunction(0)->getName() == "linked:source0_main");
+}
+
+TEST_CASE("linked function frames use the renamed function symbol") {
+  Program original{Frame{"original"}};
+  auto function_symbol = original.getRootFrame().makeSymbol("worker");
+  auto frame = original.getRootFrame().create("worker");
+  frame.makeRegister("local", I32Type::get());
+
+  CFA cfa;
+  auto entry = cfa.makeLocation(frame.makeSymbol("entry"), LocationInfo{LocFlags{}, frame});
+  auto exit = cfa.makeLocation(frame.makeSymbol("exit"), LocationInfo{LocFlags{}, frame});
+  cfa.setInitial(entry);
+  cfa.makeEdge(entry, exit, InstructionStream{});
+  auto function = original.addFunction(function_symbol,
+                                       {},
+                                       VoidType::get(),
+                                       std::move(cfa),
+                                       false,
+                                       frame);
+  original.addEntryPoint(function_symbol);
+
+  auto result = ProgramLinker{}.addProgram(original).link();
+  REQUIRE(result);
+  REQUIRE(result.value()->getFunctions().size() == 1);
+  auto linked_frame = result.value()->getFunction(0)->getFrame();
+  auto registers = linked_frame.local_registers();
+  auto register_iterator = registers.begin();
+  REQUIRE(register_iterator != registers.end());
+  CHECK(std::get<0>(*register_iterator).getFullName() == "linked:source0_worker:local");
 }
 
 TEST_CASE("linking reports references to missing function IDs") {
