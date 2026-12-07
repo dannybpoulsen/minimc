@@ -1,15 +1,15 @@
 #include "minimc/model/function.hpp"
-
 #include "whiley/ast.hpp"
 
 namespace MiniMC {
   namespace Loaders {
+    class RootFrameNamerStrategy;
     namespace whiley {
       class Compiler : private Whiley::NodeVisitor {
       public:
 	Compiler ();
 	~Compiler();
-	MiniMC::Model::Program compile (const ::Whiley::Program& prgm );	
+	MiniMC::Model::Program compile (const ::Whiley::Program& prgm, std::string name );	
 	void visitIdentifier (const Whiley::Identifier&) override ;
 	void visitNumberExpression (const Whiley::NumberExpression& ) override ; 
 	void visitDerefExpression (const Whiley::DerefExpression& ) override ; // 

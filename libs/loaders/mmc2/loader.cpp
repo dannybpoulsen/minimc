@@ -22,7 +22,7 @@ public:
     MiniMC::Loaders::MMC::Parser parser {str};
     MiniMC::Loaders::MMC::Token tt;
 
-    return parser.parse ();
+    return parser.parse (getNamer().selectName(file));
   }
   LoadResult loadFromString(const std::string &inp,  MiniMC::Support::Messager&) override {
    MiniMC::Model::Program program;

@@ -78,7 +78,7 @@ namespace MiniMC {
         str.open(file);
         std::string ir((std::istreambuf_iterator<char>(str)), (std::istreambuf_iterator<char>()));
         std::unique_ptr<llvm::MemoryBuffer> buffer = llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(ir));
-        return readFromBuffer(buffer,  mess);
+        return readFromBuffer(buffer,  mess,file);
       }
 
       LoadResult loadFromString(const std::string& inp,MiniMC::Support::Messager& mess) override {
@@ -86,7 +86,7 @@ namespace MiniMC {
         str.str(inp);
         std::string ir((std::istreambuf_iterator<char>(str)), (std::istreambuf_iterator<char>()));
         std::unique_ptr<llvm::MemoryBuffer> buffer = llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(ir));
-        return readFromBuffer(buffer, mess);
+        return readFromBuffer(buffer, mess,"");
       }
 
       auto createFunctionWorkList(llvm::Module& module) {
@@ -441,10 +441,10 @@ namespace MiniMC {
         }
       }
 
-      virtual LoadResult readFromBuffer(std::unique_ptr<llvm::MemoryBuffer>& buffer, MiniMC::Support::Messager& mess) {
+      virtual LoadResult readFromBuffer(std::unique_ptr<llvm::MemoryBuffer>& buffer, MiniMC::Support::Messager& mess,std::string f) {
         function2symb.clear();
         nextHeap = 0;
-        MiniMC::Model::Program prgm;
+        MiniMC::Model::Program prgm {getNamer().selectName(f)};
         auto sp_reg = prgm.getRootFrame().makeRegister("sp", MiniMC::Model::PointerType::get(),
                                                        MiniMC::Model::RegType::CPU);
 	sp = MiniMC::Model::makeRegisterValue(*sp_reg);

@@ -24,22 +24,22 @@ public:
     std::ifstream ifs;
     
     ifs.open (file, std::ifstream::in);
-    return load(ifs,m);
+    return load(ifs,m,name);
   }
   LoadResult loadFromString(const std::string& s,  MiniMC::Support::Messager& m) override {
     std::stringstream str;
     str.str(s);
-    return load(str,m);
+    return load(str,m,"");
   }
 
 private:
-  LoadResult load(std::istream& ff,  MiniMC::Support::Messager&)  {
+  LoadResult load(std::istream& ff,  MiniMC::Support::Messager&,std::string name)  {
     try {
       ::Whiley::WParser parser;
       if (auto parseres = parser.parse (ff)) {
 	auto prgm = parseres.get();
 	if (Whiley::TypeChecker{}.CheckProgram(prgm))
-	  return MiniMC::Loaders::whiley::Compiler {}.compile(prgm);
+	  return MiniMC::Loaders::whiley::Compiler {}.compile(prgm,getNamer().selectName(name));
       }
       return std::unexpected{Error::LoadFailed};
     }

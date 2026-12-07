@@ -35,6 +35,7 @@ namespace MiniMC {
       };
 
       struct Compiler::Internal {
+	Internal (std::string str) : prgm(MiniMC::Model::Frame{str}) {}
         MiniMC::Model::Program prgm;
         MiniMC::Model::Frame frame;
 	
@@ -44,7 +45,7 @@ namespace MiniMC {
         
       };
 
-      Compiler::Compiler() {}
+      Compiler::Compiler()  {}
 
       Compiler::~Compiler() {}
 
@@ -71,8 +72,8 @@ namespace MiniMC {
         }
       };
       
-      MiniMC::Model::Program Compiler::compile(const ::Whiley::Program& prgm) {
-	_internal = std::make_unique<Internal>();
+      MiniMC::Model::Program Compiler::compile(const ::Whiley::Program& prgm, std::string name) {
+	_internal = std::make_unique<Internal>(name);
 
 	
 	_internal->frame = _internal->prgm.getRootFrame();;

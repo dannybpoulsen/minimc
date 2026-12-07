@@ -15,7 +15,7 @@ namespace MiniMC {
 	  advance ();
 	}
 	
-	MiniMC::Model::Program parse ();
+	MiniMC::Model::Program parse (std::string);
 	
 	
       private:

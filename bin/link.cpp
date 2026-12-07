@@ -14,11 +14,19 @@
 #include <string>
 #include <vector>
 
+class FileNameNamer : public MiniMC::Loaders::RootFrameNamerStrategy {
+public:
+  std::string selectName(std::string s) override {
+    return s;
+  } ;
+    
+};
+
 class LinkCommand : public Command {
 public:
   void addOptions(boost::program_options::options_description& options) override {
     boost::program_options::options_description desc("Link Options");
-
+    
     desc.add_options()
       ("link.inputs",
        boost::program_options::value<std::vector<std::string>>(&inputfiles)->multitoken(),
@@ -31,9 +39,10 @@ public:
     MiniMC::Support::Interaction& interaction,
     const SetupOptions& options) override {
     auto& messager = interaction.getMessager();
+    options.load.loader->setNamingStrategy (std::make_shared<FileNameNamer> ());
     MiniMC::Model::ProgramLinker linker;
     linker.addProgram(program);
-
+    
     std::deque<MiniMC::Model::Program> additionalPrograms;
     for (const auto& inputfile : inputfiles) {
       std::ifstream input(inputfile);

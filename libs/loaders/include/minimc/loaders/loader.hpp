@@ -16,12 +16,13 @@
 #include <generator>
 #include <unordered_map>
 #include <optional>
+#include <memory>
 #include <iostream>
 #include <initializer_list>
 
 namespace MiniMC {
   namespace Loaders {
-
+    
     class LoadError : public MiniMC::Support::ConfigurationException {
     public:
       LoadError(const std::string& mess = "Failed to load program" ) : ConfigurationException(mess) {}
@@ -58,9 +59,24 @@ namespace MiniMC {
       LoadFailed
     };
 
-    using LoadResult = std::expected<MiniMC::Model::Program,Error>;
+    using LoadResult = std::expected<MiniMC::Model::Program, Error>;
+    
+    class RootFrameNamerStrategy {
+    public:
+      RootFrameNamerStrategy() {}
+      virtual ~RootFrameNamerStrategy () {};
+      virtual std::string selectName (std::string filename) = 0;
+    };
+
+    class DefaultNamer : public RootFrameNamerStrategy {
+    public:
+      std::string selectName (std::string )  override{return "prgm";} ;
+    };
+
+
 
     struct Loader {
+      Loader (std::shared_ptr<RootFrameNamerStrategy>&& strat = std::make_shared<DefaultNamer> ()) : rootnamer(std::move(strat)) {}
       virtual LoadResult loadFromFile(const std::string& file, MiniMC::Support::Messager&) = 0;
       virtual LoadResult loadFromString(const std::string& str, MiniMC::Support::Messager&) = 0;
       virtual std::string getName() const = 0;
@@ -80,7 +96,16 @@ namespace MiniMC {
 	
       }
       virtual std::generator<LoaderOption> getOptions ()  = 0;
-      virtual std::optional<LoaderOption>  getOption(std::string) = 0; 
+      virtual std::optional<LoaderOption> getOption(std::string) = 0;
+      virtual void setNamingStrategy(std::shared_ptr<RootFrameNamerStrategy> strat) {
+	rootnamer = strat;
+      }
+      
+    protected:
+      RootFrameNamerStrategy& getNamer () {return *rootnamer;}
+      
+    private:
+      std::shared_ptr<RootFrameNamerStrategy> rootnamer;
     };
     
     struct LoaderDirect : public Loader {
@@ -137,6 +162,14 @@ namespace MiniMC {
 	}
 	return std::nullopt;
       }
+
+      void setNamingStrategy(std::shared_ptr<RootFrameNamerStrategy> strat) override {
+        for (auto& l : loaders) {
+	  l->setNamingStrategy (strat);
+	}
+      }
+      
+      
     private:
       std::vector<Loader_ptr> loaders;
     };

@@ -438,8 +438,8 @@ namespace MiniMC {
 
 
       
-      MiniMC::Model::Program Parser::parse () {
-	MiniMC::Model::Program program;
+      MiniMC::Model::Program Parser::parse (std::string name) {
+	MiniMC::Model::Program program {name};
 	prgm = &program;
 	MiniMC::Loaders::MMC::Token tt;
 
