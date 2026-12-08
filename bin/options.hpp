@@ -17,6 +17,7 @@ struct SMTOption {
 
 struct load_options{
   std::string inputname;
+  std::vector<std::string> inputnames;
   MiniMC::Loaders::Loader_ptr loader{nullptr};
 };
 

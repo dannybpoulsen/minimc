@@ -4,8 +4,10 @@
 #include "minimc/support/localisation.hpp"
 #include "minimc/support/feedback.hpp"
 #include "minimc/loaders/loader.hpp"
+#include "minimc/model/linker.hpp"
 
 #include <boost/program_options.hpp>
+#include <deque>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -67,34 +69,76 @@ int main(int argc, char* argv[]) {
       
       MiniMC::Support::Interaction interact {messager,inter};
 
-      // Load Program
-      
+      // Load and link input programs
       auto loader = options.load.loader;
       loader->setNamingStrategy (std::make_shared<FileNameNamer> ());
-    
-      auto loadres = loader->loadFromFile (options.load.inputname,messager);
-      if(loadres) {
-	MiniMC::Model::Program prgm = std::move(loadres.value());
-	
-	if (!checkProgram(prgm, messager)) {
-	  return -1;
-	}
-	MiniMC::Model::Program prgm2 = transformProgram (std::move(prgm),options.transform, messager);
-	if (options.command) {
-	  auto res = options.command->runCommand(std::move(prgm2),interact,options);
-	  return static_cast<int>(res);
-	}
-	
-	else {
-	  messager << MiniMC::Support::TError<std::string> {"No subcommand selected"};
-	  return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
-	}
+
+      std::vector<std::string> inputfiles;
+      if (!options.load.inputname.empty()) {
+        inputfiles.push_back(options.load.inputname);
       }
-      else {
-	messager << MiniMC::Support::TError { "Program load failed"};
-	return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError); 
-  
+      inputfiles.insert(inputfiles.end(),
+                        options.load.inputnames.begin(),
+                        options.load.inputnames.end());
+      if (inputfiles.empty()) {
+        messager << MiniMC::Support::TError<std::string>{"No input program selected"};
+        return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
       }
+
+      MiniMC::Model::ProgramLinker linker;
+      std::deque<MiniMC::Model::Program> programs;
+      for (const auto& inputfile : inputfiles) {
+        auto loaded = loader->loadFromFile(inputfile, messager);
+        if (!loaded) {
+          messager << MiniMC::Support::TError<std::string>{
+            "Program load failed: " + inputfile};
+          return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
+        }
+
+        programs.emplace_back(std::move(loaded.value()));
+        if (!checkProgram(programs.back(), messager)) {
+          return -1;
+        }
+        linker.addProgram(programs.back());
+      }
+
+      auto linked = linker.link();
+      if (!linked) {
+        std::string message = "Program linking failed";
+        switch (linked.error().code) {
+        case MiniMC::Model::LinkErrorCode::DuplicateFunction:
+          message += ": duplicate function " + linked.error().symbol;
+          break;
+        case MiniMC::Model::LinkErrorCode::InvalidFunctionReference:
+          message += ": invalid function reference " + linked.error().symbol;
+          break;
+        case MiniMC::Model::LinkErrorCode::TooManyFunctions:
+          message += ": too many functions";
+          break;
+        case MiniMC::Model::LinkErrorCode::TooManyHeapBlocks:
+          message += ": too many heap blocks";
+          break;
+        case MiniMC::Model::LinkErrorCode::UnsupportedAggregateRelocation:
+          message += ": unsupported aggregate relocation";
+          break;
+        }
+        messager << MiniMC::Support::TError<std::string>{std::move(message)};
+        return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
+      }
+
+      MiniMC::Model::Program prgm = std::move(**linked);
+      if (!checkProgram(prgm, messager)) {
+        return -1;
+      }
+      MiniMC::Model::Program prgm2 =
+        transformProgram(std::move(prgm), options.transform, messager);
+      if (options.command) {
+        auto res = options.command->runCommand(std::move(prgm2), interact, options);
+        return static_cast<int>(res);
+      }
+
+      messager << MiniMC::Support::TError<std::string>{"No subcommand selected"};
+      return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
     }
   }
   catch (MiniMC::Support::ConfigurationException& e) {
@@ -108,4 +152,3 @@ int main(int argc, char* argv[]) {
 
   return static_cast<int>(MiniMC::Host::ExitCodes::ConfigurationError);
 }
-

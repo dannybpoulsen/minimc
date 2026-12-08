@@ -104,7 +104,8 @@ po::options_description defOptions (SetupOptions& options) {
 
   po::options_description general("hidden");
   general.add_options ()
-    ("command",po::value<std::string> ()->notifier(selCommand),"Select command");
+    ("command",po::value<std::string> ()->notifier(selCommand),"Select command")
+    ("positional",po::value<std::vector<std::string>>(),"Positional arguments");
   
   return general;
 }
@@ -138,7 +139,7 @@ bool parseOptions(int argc, char* argv[], SetupOptions& opt)  {
   options.add (general);
   
   po::positional_options_description pos;
-  pos.add("inputfile", 1).add("command", 1);
+  pos.add("positional", -1);
   
   try {
     po::variables_map vm;
@@ -156,10 +157,25 @@ bool parseOptions(int argc, char* argv[], SetupOptions& opt)  {
       po::notify(vm);
     }
 
+    if (vm.count("positional")) {
+      auto positional = vm["positional"].as<std::vector<std::string>>();
+      if (positional.size() < 2 && opt.load.inputname.empty()) {
+        std::cerr << "Expected at least one input program and a subcommand" << std::endl;
+        return false;
+      }
+
+      if (!positional.empty()) {
+        auto command = std::move(positional.back());
+        positional.pop_back();
+        opt.load.inputnames = std::move(positional);
+        opt.command = isCommand(command) ? getRegistrar(command) : nullptr;
+      }
+    }
+
     if (help){
       opt.help = true;
       printBanner(std::cerr);
-      std::cerr << "Usage: " << MiniMC::Support::Version::TOOLNAME << "[OPTIONS] INPUT SUBCOMMAND" << std::endl;
+      std::cerr << "Usage: " << MiniMC::Support::Version::TOOLNAME << " [OPTIONS] INPUT [INPUT ...] SUBCOMMAND" << std::endl;
       std::cerr << general << std::endl;
       std::cerr << "Subcommands" << std::endl;
       auto comms = getCommandNameAndDescr();
