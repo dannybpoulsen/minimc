@@ -17,9 +17,4 @@ simulator.cpp
 target_link_libraries  (minimc minimclib ${Boost_LIBRARIES})
 target_link_options (minimc PUBLIC "-Wl,--no-as-needed")
 
-add_executable (minimc-link minimc.cpp link_main.cpp plugin.cpp options.cpp program_processing.cpp link.cpp)
-target_compile_definitions (minimc-link PRIVATE MINIMC_LINK_DRIVER)
-target_link_libraries (minimc-link minimclib ${Boost_LIBRARIES})
-target_link_options (minimc-link PUBLIC "-Wl,--no-as-needed")
 
-INSTALL (TARGETS minimc minimc-link)

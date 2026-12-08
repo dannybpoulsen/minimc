@@ -24,7 +24,7 @@ public:
     std::ifstream ifs;
     
     ifs.open (file, std::ifstream::in);
-    return load(ifs,m,name);
+    return load(ifs,m,file);
   }
   LoadResult loadFromString(const std::string& s,  MiniMC::Support::Messager& m) override {
     std::stringstream str;
