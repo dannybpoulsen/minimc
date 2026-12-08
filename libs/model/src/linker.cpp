@@ -3,6 +3,7 @@
 #include "minimc/model/instructions.hpp"
 
 #include <limits>
+#include <map>
 #include <ranges>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,6 +20,13 @@ namespace MiniMC::Model {
     struct LinkFailure {
       LinkError error;
     };
+
+    struct ExternalFunctionInfo {
+      Function_ptr function;
+      Symbol symbol;
+    };
+
+    using ExternalFunctionSymbols = std::map<ExternalFunctionKey, ExternalFunctionInfo>;
 
     void fail(LinkErrorCode code, const std::string& symbol = {}) {
       throw LinkFailure{LinkError{code, symbol}};
@@ -50,11 +58,23 @@ namespace MiniMC::Model {
                            std::unordered_set<std::string>& names,
                            std::size_t& next_id,
                            SourceMap& source,
-                           std::unordered_map<std::string, Symbol>& function_symbols) {
+                           std::unordered_map<std::string, Symbol>& function_symbols,
+                           ExternalFunctionSymbols& external_function_symbols) {
       for (const auto& function : program.getFunctions()) {
         const auto name = functionName(function);
-        if (!names.emplace(name).second) {
-          fail(LinkErrorCode::DuplicateFunction, name);
+        const auto& external_key = function->getExternalLinkageKey();
+        if (external_key) {
+          if (external_key->name.empty() || !function->getSignature().isValid()) {
+            fail(LinkErrorCode::InvalidFunctionDeclaration, external_key->toString());
+          }
+          if (!external_function_symbols.emplace(
+                *external_key, ExternalFunctionInfo{function, Symbol{}}).second) {
+            fail(LinkErrorCode::DuplicateExternalFunction, external_key->toString());
+          }
+        } else {
+          if (!names.emplace(name).second) {
+            fail(LinkErrorCode::DuplicateFunction, name);
+          }
         }
         if (next_id > std::numeric_limits<func_t>::max()) {
           fail(LinkErrorCode::TooManyFunctions);
@@ -65,7 +85,11 @@ namespace MiniMC::Model {
         source.function_ids.emplace(function->getID(), static_cast<func_t>(next_id++));
         auto symbol = linked.getRootFrame().makeFresh(linkedFunctionName(function, source_index));
         source.symbols.emplace(name, symbol);
-        function_symbols.emplace(name, std::move(symbol));
+        if (external_key) {
+          external_function_symbols.at(*external_key).symbol = symbol;
+        } else {
+          function_symbols.emplace(name, std::move(symbol));
+        }
       }
     }
 
@@ -98,7 +122,8 @@ namespace MiniMC::Model {
 
     Value_ptr remapValue(Value& value,
                          const SourceMap& source,
-                         const std::unordered_map<std::string, Symbol>& function_symbols) {
+                         const std::unordered_map<std::string, Symbol>& function_symbols,
+                         const ExternalFunctionSymbols& external_function_symbols) {
       if ((dynamic_cast<AggregateConstant*>(&value) || dynamic_cast<MemoryConstant*>(&value)) &&
           hasIdentityChanges(source)) {
         fail(LinkErrorCode::UnsupportedAggregateRelocation);
@@ -116,9 +141,18 @@ namespace MiniMC::Model {
         const auto& data = symbol.getUserData();
         if (std::holds_alternative<Function_ptr>(data)) {
           const auto function = std::get<Function_ptr>(data);
-          const auto external = function_symbols.find(function->getName());
-          if (external != function_symbols.end()) {
-            auto replacement = SymbolicConstant::make(external->second);
+          if (const auto& key = function->getExternalLinkageKey(); key) {
+            const auto external = external_function_symbols.find(*key);
+            if (external == external_function_symbols.end()) {
+              fail(LinkErrorCode::UnresolvedExternalFunction, key->toString());
+            }
+            auto replacement = SymbolicConstant::make(external->second.symbol);
+            replacement->setType(symbolic->getType());
+            return replacement;
+          }
+          const auto target = function_symbols.find(function->getName());
+          if (target != function_symbols.end()) {
+            auto replacement = SymbolicConstant::make(target->second);
             replacement->setType(symbolic->getType());
             return replacement;
           }
@@ -152,7 +186,8 @@ namespace MiniMC::Model {
 
     InstructionStream copyInstructions(const InstructionStream& instructions,
                                        const SourceMap& source,
-                                       const std::unordered_map<std::string, Symbol>& function_symbols) {
+                                       const std::unordered_map<std::string, Symbol>& function_symbols,
+                                       const ExternalFunctionSymbols& external_function_symbols) {
       ReplaceFunction replace_register = [&source](Register& reg) -> Register_ptr {
         const auto found = source.registers.find(reg.getSymbol().getFullName());
         if (found == source.registers.end()) {
@@ -160,8 +195,8 @@ namespace MiniMC::Model {
         }
         return found->second;
       };
-      ValueReplaceFunction replace_value = [&source, &function_symbols](Value& value) {
-        return remapValue(value, source, function_symbols);
+      ValueReplaceFunction replace_value = [&source, &function_symbols, &external_function_symbols](Value& value) {
+        return remapValue(value, source, function_symbols, external_function_symbols);
       };
 
       std::vector<Instruction> copied;
@@ -175,7 +210,8 @@ namespace MiniMC::Model {
     CFA copyCFA(const Function_ptr& function,
                 Frame& frame,
                 SourceMap& source,
-                const std::unordered_map<std::string, Symbol>& function_symbols) {
+                const std::unordered_map<std::string, Symbol>& function_symbols,
+                const ExternalFunctionSymbols& external_function_symbols) {
       CFA copied;
       std::unordered_map<Location_ptr, Location_ptr> locations;
 
@@ -190,7 +226,8 @@ namespace MiniMC::Model {
       for (const auto& edge : function->getCFA().getEdges()) {
         copied.makeEdge(locations.at(edge->getFrom()),
                         locations.at(edge->getTo()),
-                        copyInstructions(edge->getInstructions(), source, function_symbols),
+                        copyInstructions(
+                          edge->getInstructions(), source, function_symbols, external_function_symbols),
                         edge->isPhi());
       }
       return copied;
@@ -228,13 +265,16 @@ namespace MiniMC::Model {
     void copyHeap(const Program& original,
                   Program& linked,
                   const SourceMap& source,
-                  const std::unordered_map<std::string, Symbol>& function_symbols) {
+                  const std::unordered_map<std::string, Symbol>& function_symbols,
+                  const ExternalFunctionSymbols& external_function_symbols) {
       for (auto& block : original.getHeapLayout().blocks()) {
         const auto old_pointer = block.baseobj->getValue();
         const auto new_base = source.heap_ids.at(static_cast<func_t>(old_pointer.base));
         auto pointer = old_pointer;
         pointer.base = new_base;
-        auto value = block.value ? remapValue(*block.value, source, function_symbols) : nullptr;
+        auto value = block.value
+          ? remapValue(*block.value, source, function_symbols, external_function_symbols)
+          : nullptr;
         if (!value) {
           value = block.value;
         }
@@ -254,7 +294,8 @@ namespace MiniMC::Model {
     Function_ptr copyFunction(const Function_ptr& function,
                               Program& linked,
                               SourceMap& source,
-                              const std::unordered_map<std::string, Symbol>& function_symbols) {
+                              const std::unordered_map<std::string, Symbol>& function_symbols,
+                              const ExternalFunctionSymbols& external_function_symbols) {
       auto function_symbol = source.symbols.at(functionName(function));
       auto frame = linked.getRootFrame().create(function_symbol.getName());
       for (const auto& [symbol, reg] : function->getFrame().local_registers()) {
@@ -273,17 +314,55 @@ namespace MiniMC::Model {
         parameters.push_back(found->second);
       }
 
-      auto cfg = copyCFA(function, frame, source, function_symbols);
+      auto cfg = copyCFA(function, frame, source, function_symbols, external_function_symbols);
       return linked.addFunction(function_symbol,
                                 parameters,
                                 function->getReturnType(),
                                 std::move(cfg),
                                 function->isVarArgs(),
-                                frame);
+                                frame,
+                                function->getExternalLinkageKey());
+    }
+
+    void mapExternalDeclarations(const Program& program,
+                                 SourceMap& source,
+                                 const ExternalFunctionSymbols& external_function_symbols,
+                                 std::map<ExternalFunctionKey, FunctionSignature>& declaration_signatures) {
+      for (const auto& declaration : program.getFunctionDeclarations()) {
+        if (declaration.key.name.empty() || !declaration.signature.isValid()) {
+          fail(LinkErrorCode::InvalidFunctionDeclaration, declaration.key.toString());
+        }
+
+        const auto definition = external_function_symbols.find(declaration.key);
+        if (definition == external_function_symbols.end()) {
+          fail(LinkErrorCode::UnresolvedExternalFunction, declaration.key.toString());
+        }
+
+        if (const auto [existing, inserted] =
+              declaration_signatures.emplace(declaration.key, declaration.signature);
+            !inserted && !existing->second.isCompatibleWith(declaration.signature)) {
+          fail(LinkErrorCode::FunctionSignatureMismatch, declaration.key.toString());
+        }
+
+        if (!declaration.signature.isCompatibleWith(definition->second.function->getSignature())) {
+          fail(LinkErrorCode::FunctionSignatureMismatch, declaration.key.toString());
+        }
+
+        const auto local_name = declaration.symbol.getFullName();
+        const auto mapped = source.symbols.find(local_name);
+        if (mapped != source.symbols.end() &&
+            mapped->second.getFullName() != definition->second.symbol.getFullName()) {
+          fail(LinkErrorCode::InvalidFunctionDeclaration, local_name);
+        }
+        source.symbols.insert_or_assign(local_name, definition->second.symbol);
+      }
     }
 
     void copyEntryPoints(const Program& original, Program& linked, const SourceMap& source) {
       for (const auto& entry : original.getEntryPoints()) {
+        if (!original.getFunction(entry)) {
+          fail(LinkErrorCode::InvalidFunctionReference, entry.getFullName());
+        }
         const auto found = source.symbols.find(entry.getFullName());
         if (found == source.symbols.end() ||
             !std::holds_alternative<Function_ptr>(found->second.getUserData())) {
@@ -299,10 +378,18 @@ namespace MiniMC::Model {
         std::vector<SourceMap> source_maps(programs.size());
         std::unordered_set<std::string> function_names;
         std::unordered_map<std::string, Symbol> function_symbols;
+        ExternalFunctionSymbols external_function_symbols;
         std::size_t next_function = 0;
         for (std::size_t i = 0; i < programs.size(); ++i) {
           validateFunctions(
-              *programs[i], *linked, i, function_names, next_function, source_maps[i], function_symbols);
+              *programs[i],
+              *linked,
+              i,
+              function_names,
+              next_function,
+              source_maps[i],
+              function_symbols,
+              external_function_symbols);
         }
 
         std::size_t next_heap = 1;
@@ -311,14 +398,22 @@ namespace MiniMC::Model {
           copyHeapMap(*programs[i], *linked, source_maps[i], next_heap);
         }
 
+        std::map<ExternalFunctionKey, FunctionSignature> declaration_signatures;
+        for (std::size_t i = 0; i < programs.size(); ++i) {
+          mapExternalDeclarations(
+            *programs[i], source_maps[i], external_function_symbols, declaration_signatures);
+        }
+
         for (std::size_t i = 0; i < programs.size(); ++i) {
           for (const auto& function : programs[i]->getFunctions()) {
-            copyFunction(function, *linked, source_maps[i], function_symbols);
+            copyFunction(
+              function, *linked, source_maps[i], function_symbols, external_function_symbols);
           }
         }
 
         for (std::size_t i = 0; i < programs.size(); ++i) {
-          copyHeap(*programs[i], *linked, source_maps[i], function_symbols);
+          copyHeap(
+            *programs[i], *linked, source_maps[i], function_symbols, external_function_symbols);
           copyEntryPoints(*programs[i], *linked, source_maps[i]);
         }
         return linked;

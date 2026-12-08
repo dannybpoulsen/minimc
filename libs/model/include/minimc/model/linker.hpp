@@ -12,6 +12,10 @@ namespace MiniMC::Model {
 
   enum class LinkErrorCode {
     DuplicateFunction,
+    DuplicateExternalFunction,
+    UnresolvedExternalFunction,
+    FunctionSignatureMismatch,
+    InvalidFunctionDeclaration,
     InvalidFunctionReference,
     TooManyFunctions,
     TooManyHeapBlocks,
@@ -28,7 +32,7 @@ namespace MiniMC::Model {
     // Programs are referenced, not owned; keep them alive while using this linker.
     ProgramLinker& addProgram(const Program& program);
     // Function/location/heap IDs in numeric references are source-local.
-    // Symbolic function references can resolve against any added program.
+    // Symbolic references may resolve across programs; declared externals match by linkage key.
     std::expected<Program_ptr, LinkError> link() const;
 
   private:
@@ -36,7 +40,8 @@ namespace MiniMC::Model {
   };
 
   // Links two complete programs without modifying either input. Duplicate
-  // fully qualified function names and dangling function references are errors.
+  // fully qualified function names, unresolved external functions, and dangling
+  // function references are errors.
   std::expected<Program_ptr, LinkError> linkPrograms(const Program& first, const Program& second);
 
 }

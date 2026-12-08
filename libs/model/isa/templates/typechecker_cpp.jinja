@@ -621,6 +621,7 @@ namespace MiniMC {
 	  MiniMC::Support::Localiser function_not_exists("Call references unexisting function: '%1%'");
 	  MiniMC::Support::Localiser function_is_var_args("Call to var_args_functions '%1%'. Skipping parameter compatibility.");
 	  auto& content = tinst.getOps ();
+	  const MiniMC::Model::FunctionDeclaration* declaration = nullptr;
 	  auto fun = content.function;
 	  if (!fun->isConstant ()) {
 	       messager << MiniMC::Support::TWarning<std::string> {"Cannot determine target of function call....no way to type check call"};
@@ -648,8 +649,12 @@ namespace MiniMC {
 							return nullptr;
 						      }
 						    },
-						    [this](const MiniMC::Model::SymbolicConstant& sc) -> Function_ptr {
-						    					      return prgm->getFunction (sc.getValue ());
+						    [this,&declaration](const MiniMC::Model::SymbolicConstant& sc) -> Function_ptr {
+						      auto function = prgm->getFunction (sc.getValue ());
+						      if (!function) {
+							declaration = prgm->getFunctionDeclaration(sc.getValue());
+						      }
+						      return function;
 						    },
 						    [&fun,&inst,this](const auto&) -> Function_ptr {
 						    	messager << MiniMC::Support::TError<std::string> {"Cannot determine target of function call....no way to type check call"};		    
@@ -660,38 +665,40 @@ namespace MiniMC {
 						);
 	    
 	  
-	  if (!func) {
+	  if (!func && !declaration) {
 	    return  false;				     				   
+	  }
+
+	  const auto function_signature = func ? func->getSignature() : declaration->signature;
+	  const auto function_name = func ? func->getName() : declaration->key.toString();
+	  if (!function_signature.isValid()) {
+	    messager << MiniMC::Support::TError<std::string> {
+	      "Invalid function signature: " + function_name};
+	    return false;
 	  }
 	  
 	  MiniMC::Support::Localiser inconsistent_parameters("Inconsistent number of parameters between call and function prototype '%1%'");
-	  if (!func->isVarArgs ()) {
-	    if (func->getParameters().size() != content.params.size() ) {
-	      messager << MiniMC::Support::TError<std::string> {inconsistent_parameters.format (func->getName ())};
+	  if (!function_signature.varargs) {
+	    if (function_signature.parameters.size() != content.params.size() ) {
+	      messager << MiniMC::Support::TError<std::string> {inconsistent_parameters.format (function_name)};
 	      return false;
 	    }
-	    
-	    /*auto nbParams = content.params.size();
-	    auto it = func->getParameters().begin();*/
-	    
-	    for (auto [form_param,act_param] : std::views::zip(func->getParameters(),content.params)) {
-	    	auto form_reg = std::get<MiniMC::Model::Register_ptr> (form_param.getUserData());
-    auto form_type = form_reg->getType();
+	    for (auto [form_type,act_param] : std::views::zip(function_signature.parameters,content.params)) {
 	      auto act_type = CheckType(*act_param);
-	      if (form_type != act_type) {
-		messager << MustBeGivenType {inst,MiniMC::Model::makeRegisterValue(*form_reg),act_type};
+	      if (*form_type != *act_type) {
+		messager << MustBeGivenType {inst,act_param,form_type};
 
 		return false;
 	      }
 	    }
 	  }
 	  else {
-	    messager << MiniMC::Support::TWarning<std::string> {function_is_var_args.format (func->getName ())};
+	    messager << MiniMC::Support::TWarning<std::string> {function_is_var_args.format (function_name)};
 	  }
 	  if (content.res) {
 	    auto resType = content.res->getType();
-	    if (resType != func->getReturnType()) {
-	      messager << MiniMC::Support::TError {inconsistent_parameters.format (func->getName ())};
+	    if (resType != function_signature.return_type) {
+	      messager << MiniMC::Support::TError {inconsistent_parameters.format (function_name)};
 	      return false;
 	    }
 	  }

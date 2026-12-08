@@ -109,6 +109,18 @@ int main(int argc, char* argv[]) {
         case MiniMC::Model::LinkErrorCode::DuplicateFunction:
           message += ": duplicate function " + linked.error().symbol;
           break;
+        case MiniMC::Model::LinkErrorCode::DuplicateExternalFunction:
+          message += ": duplicate external function " + linked.error().symbol;
+          break;
+        case MiniMC::Model::LinkErrorCode::UnresolvedExternalFunction:
+          message += ": unresolved external function " + linked.error().symbol;
+          break;
+        case MiniMC::Model::LinkErrorCode::FunctionSignatureMismatch:
+          message += ": external function signature mismatch " + linked.error().symbol;
+          break;
+        case MiniMC::Model::LinkErrorCode::InvalidFunctionDeclaration:
+          message += ": invalid external function declaration " + linked.error().symbol;
+          break;
         case MiniMC::Model::LinkErrorCode::InvalidFunctionReference:
           message += ": invalid function reference " + linked.error().symbol;
           break;

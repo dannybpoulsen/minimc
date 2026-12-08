@@ -2,6 +2,7 @@
 
 #include "doctest/doctest.h"
 
+#include "minimc/model/checkers/typechecker.hpp"
 #include "minimc/model/linker.hpp"
 
 using namespace MiniMC::Model;
@@ -30,6 +31,40 @@ Function_ptr addFunction(Program& program,
                                        frame);
   program.addEntryPoint(function_symbol);
   return function;
+}
+
+Function_ptr addExternalFunction(Program& program,
+                                const std::string& name,
+                                ExternalFunctionKey key,
+                                std::vector<Type_ptr> parameter_types = {},
+                                Type_ptr return_type = VoidType::get(),
+                                bool varargs = false) {
+  auto function_symbol = program.getRootFrame().makeSymbol(name);
+  auto frame = program.getRootFrame().create(name);
+  std::vector<Symbol> parameters;
+  for (std::size_t i = 0; i < parameter_types.size(); ++i) {
+    parameters.push_back(
+      frame.makeRegister("arg" + std::to_string(i), parameter_types[i])->getSymbol());
+  }
+
+  CFA cfa;
+  auto entry = cfa.makeLocation(frame.makeSymbol("entry"), LocationInfo{LocFlags{}, frame});
+  auto exit = cfa.makeLocation(frame.makeSymbol("exit"), LocationInfo{LocFlags{}, frame});
+  cfa.setInitial(entry);
+  cfa.makeEdge(entry, exit, InstructionStream{});
+  return program.addFunction(function_symbol,
+                             parameters,
+                             std::move(return_type),
+                             std::move(cfa),
+                             varargs,
+                             frame,
+                             std::move(key));
+}
+
+FunctionSignature signature(std::vector<Type_ptr> parameters = {},
+                            Type_ptr return_type = VoidType::get(),
+                            bool varargs = false) {
+  return FunctionSignature{std::move(parameters), std::move(return_type), varargs};
 }
 
 TEST_CASE("linking preserves distinct qualified function names and remaps IDs") {
@@ -249,4 +284,206 @@ TEST_CASE("linking reports aggregate values that may contain relocated pointers"
   auto result = linkPrograms(first, second);
   REQUIRE_FALSE(result);
   CHECK(result.error().code == LinkErrorCode::UnsupportedAggregateRelocation);
+}
+
+TEST_CASE("external declarations resolve by linkage key across source namespaces") {
+  Program caller{Frame{"caller_namespace"}};
+  Program implementation{Frame{"implementation_namespace"}};
+  const ExternalFunctionKey key{"runtime", "transform"};
+  const auto declaration_symbol = caller.getRootFrame().makeSymbol("local_transform");
+  caller.declareFunction(declaration_symbol, key, signature());
+  auto target = SymbolicConstant::make(declaration_symbol);
+  target->setType(PointerType::get());
+  addFunction(caller, "main", target);
+  auto implementation_function = addExternalFunction(implementation, "actual_implementation", key);
+
+  CHECK(Checkers::TypeChecker{MiniMC::Support::Messager{}}.Check(caller));
+  auto result = ProgramLinker{}.addProgram(caller).addProgram(implementation).link();
+  REQUIRE(result);
+  REQUIRE(result.value()->getFunctions().size() == 2);
+  CHECK(result.value()->getFunctionDeclarations().empty());
+
+  const auto& call = result.value()->getFunction(0)->getCFA().getEdges().front()
+                       ->getInstructions().begin()->getAs<VMInstructionCode::Call>();
+  const auto linked_target = std::dynamic_pointer_cast<SymbolicConstant>(call.getOps().function);
+  REQUIRE(linked_target);
+  REQUIRE(std::holds_alternative<Function_ptr>(linked_target->getValue().getUserData()));
+  CHECK(std::get<Function_ptr>(linked_target->getValue().getUserData())->getID() ==
+        result.value()->getFunction(1)->getID());
+  CHECK(std::get<Function_ptr>(implementation.getRootFrame().resolve("actual_implementation")->getUserData()) ==
+        implementation_function);
+}
+
+TEST_CASE("external declarations resolve to a definition in the same program") {
+  Program program{Frame{"same_program"}};
+  const ExternalFunctionKey key{"runtime", "operation"};
+  auto declaration_symbol = program.getRootFrame().makeSymbol("operation_alias");
+  program.declareFunction(declaration_symbol, key, signature({}, I32Type::get()));
+  addExternalFunction(program, "implementation", key, {}, I32Type::get());
+
+  auto result = ProgramLinker{}.addProgram(program).link();
+  REQUIRE(result);
+  REQUIRE(result.value()->getFunctions().size() == 1);
+}
+
+TEST_CASE("compatible repeated external declarations share one definition") {
+  Program first{Frame{"first_client"}};
+  Program second{Frame{"second_client"}};
+  Program implementation{Frame{"library"}};
+  const ExternalFunctionKey key{"math", "combine"};
+  first.declareFunction(first.getRootFrame().makeSymbol("combine_a"),
+                        key,
+                        signature({I32Type::get(), I64Type::get()}, I32Type::get()));
+  second.declareFunction(second.getRootFrame().makeSymbol("combine_b"),
+                         key,
+                         signature({I32Type::get(), I64Type::get()}, I32Type::get()));
+  addExternalFunction(
+    implementation, "combine_impl", key, {I32Type::get(), I64Type::get()}, I32Type::get());
+
+  auto result = ProgramLinker{}.addProgram(first).addProgram(second).addProgram(implementation).link();
+  REQUIRE(result);
+  CHECK(result.value()->getFunctions().size() == 1);
+}
+
+TEST_CASE("linking rejects incompatible repeated external declarations") {
+  Program first{Frame{"first_client"}};
+  Program second{Frame{"second_client"}};
+  Program implementation{Frame{"library"}};
+  const ExternalFunctionKey key{"math", "combine"};
+  first.declareFunction(
+    first.getRootFrame().makeSymbol("combine_a"), key, signature({I32Type::get()}));
+  second.declareFunction(
+    second.getRootFrame().makeSymbol("combine_b"), key, signature({I64Type::get()}));
+  addExternalFunction(implementation, "combine_impl", key, {I32Type::get()});
+
+  auto result = ProgramLinker{}.addProgram(first).addProgram(second).addProgram(implementation).link();
+  REQUIRE_FALSE(result);
+  CHECK(result.error().code == LinkErrorCode::FunctionSignatureMismatch);
+}
+
+TEST_CASE("linking rejects unresolved external declarations") {
+  Program program{Frame{"client"}};
+  const ExternalFunctionKey key{"library", "missing"};
+  program.declareFunction(
+    program.getRootFrame().makeSymbol("missing"), key, signature({}, VoidType::get()));
+
+  auto result = ProgramLinker{}.addProgram(program).link();
+  REQUIRE_FALSE(result);
+  CHECK(result.error().code == LinkErrorCode::UnresolvedExternalFunction);
+  CHECK(result.error().symbol == "library::missing");
+}
+
+TEST_CASE("linking rejects invalid external declarations") {
+  Program invalid_key{Frame{"invalid_key"}};
+  invalid_key.declareFunction(
+    invalid_key.getRootFrame().makeSymbol("missing_name"), ExternalFunctionKey{"library", ""}, signature());
+  auto invalid_key_result = ProgramLinker{}.addProgram(invalid_key).link();
+  REQUIRE_FALSE(invalid_key_result);
+  CHECK(invalid_key_result.error().code == LinkErrorCode::InvalidFunctionDeclaration);
+
+  Program invalid_entry{Frame{"invalid_entry"}};
+  auto declaration = invalid_entry.getRootFrame().makeSymbol("entry");
+  invalid_entry.declareFunction(
+    declaration, ExternalFunctionKey{"library", "entry"}, signature());
+  invalid_entry.addEntryPoint(declaration);
+  addExternalFunction(invalid_entry, "implementation", ExternalFunctionKey{"library", "entry"});
+  auto invalid_entry_result = ProgramLinker{}.addProgram(invalid_entry).link();
+  REQUIRE_FALSE(invalid_entry_result);
+  CHECK(invalid_entry_result.error().code == LinkErrorCode::InvalidFunctionReference);
+}
+
+TEST_CASE("linking rejects duplicate external definitions") {
+  Program first{Frame{"first"}};
+  Program second{Frame{"second"}};
+  const ExternalFunctionKey key{"library", "same"};
+  addExternalFunction(first, "one", key);
+  addExternalFunction(second, "two", key);
+
+  auto result = ProgramLinker{}.addProgram(first).addProgram(second).link();
+  REQUIRE_FALSE(result);
+  CHECK(result.error().code == LinkErrorCode::DuplicateExternalFunction);
+  CHECK(result.error().symbol == "library::same");
+}
+
+TEST_CASE("linking rejects mismatched external function signatures") {
+  SUBCASE("parameter type") {
+    Program declaration{Frame{"client"}};
+    Program implementation{Frame{"library"}};
+    const ExternalFunctionKey key{"library", "convert"};
+    declaration.declareFunction(
+      declaration.getRootFrame().makeSymbol("convert"), key, signature({I32Type::get()}));
+    addExternalFunction(implementation, "convert_impl", key, {I64Type::get()});
+    auto result = ProgramLinker{}.addProgram(declaration).addProgram(implementation).link();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == LinkErrorCode::FunctionSignatureMismatch);
+  }
+
+  SUBCASE("return type") {
+    Program declaration{Frame{"client"}};
+    Program implementation{Frame{"library"}};
+    const ExternalFunctionKey key{"library", "convert"};
+    declaration.declareFunction(
+      declaration.getRootFrame().makeSymbol("convert"), key, signature({}, I32Type::get()));
+    addExternalFunction(implementation, "convert_impl", key, {}, I64Type::get());
+    auto result = ProgramLinker{}.addProgram(declaration).addProgram(implementation).link();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == LinkErrorCode::FunctionSignatureMismatch);
+  }
+
+  SUBCASE("varargs") {
+    Program declaration{Frame{"client"}};
+    Program implementation{Frame{"library"}};
+    const ExternalFunctionKey key{"library", "convert"};
+    declaration.declareFunction(
+      declaration.getRootFrame().makeSymbol("convert"), key, signature({}, VoidType::get(), true));
+    addExternalFunction(implementation, "convert_impl", key);
+    auto result = ProgramLinker{}.addProgram(declaration).addProgram(implementation).link();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == LinkErrorCode::FunctionSignatureMismatch);
+  }
+}
+
+TEST_CASE("external functions with different linkage namespaces do not match") {
+  Program declaration{Frame{"client"}};
+  Program implementation{Frame{"library"}};
+  declaration.declareFunction(declaration.getRootFrame().makeSymbol("work"),
+                              ExternalFunctionKey{"declared_namespace", "work"},
+                              signature());
+  addExternalFunction(
+    implementation, "work_impl", ExternalFunctionKey{"other_namespace", "work"});
+
+  auto result = ProgramLinker{}.addProgram(declaration).addProgram(implementation).link();
+  REQUIRE_FALSE(result);
+  CHECK(result.error().code == LinkErrorCode::UnresolvedExternalFunction);
+  CHECK(result.error().symbol == "declared_namespace::work");
+}
+
+TEST_CASE("distinct external linkage namespaces remain separate") {
+  Program first{Frame{"same_source"}};
+  Program second{Frame{"same_source"}};
+  addExternalFunction(first, "work", ExternalFunctionKey{"namespace_a", "work"});
+  addExternalFunction(second, "work", ExternalFunctionKey{"namespace_b", "work"});
+
+  auto result = ProgramLinker{}.addProgram(first).addProgram(second).link();
+  REQUIRE(result);
+  REQUIRE(result.value()->getFunctions().size() == 2);
+  const auto& first_key = result.value()->getFunction(0)->getExternalLinkageKey();
+  const auto& second_key = result.value()->getFunction(1)->getExternalLinkageKey();
+  REQUIRE(first_key);
+  REQUIRE(second_key);
+  CHECK(first_key->name_space == "namespace_a");
+  CHECK(second_key->name_space == "namespace_b");
+}
+
+TEST_CASE("internal definitions do not satisfy external declarations") {
+  Program declaration{Frame{"client"}};
+  Program implementation{Frame{"library"}};
+  declaration.declareFunction(declaration.getRootFrame().makeSymbol("work"),
+                              ExternalFunctionKey{"library", "work"},
+                              signature());
+  addFunction(implementation, "work");
+
+  auto result = ProgramLinker{}.addProgram(declaration).addProgram(implementation).link();
+  REQUIRE_FALSE(result);
+  CHECK(result.error().code == LinkErrorCode::UnresolvedExternalFunction);
 }
