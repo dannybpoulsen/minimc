@@ -129,9 +129,23 @@ namespace MiniMC {
 
       void Compiler::writeFunction(Whiley::Symbol symb) {
         auto func_name = _internal->frame.resolve(symb.getName()).value();
-	
-        _internal->frame = _internal->frame.create(symb.getName());
         auto wh_func = std::get<Whiley::Function_ptr>(symb.getUserData());
+
+        if (wh_func->isExternal()) {
+          MiniMC::Model::FunctionSignature signature;
+          for (const auto& parameter : wh_func->getParams()) {
+            const auto& declaration = std::get<Whiley::ParamDecl>(parameter.getUserData());
+            signature.parameters.push_back(makeType(declaration.type));
+          }
+          signature.return_type = makeType(wh_func->returns());
+          _internal->prgm.declareFunction(
+            func_name,
+            MiniMC::Model::ExternalFunctionKey{"", symb.getName()},
+            std::move(signature));
+          return;
+        }
+
+        _internal->frame = _internal->frame.create(symb.getName());
 	for (auto s : wh_func->getFrame().getLocalSymbols()) {
           std::visit(Whiley::overloaded{
               [&s, this](const Whiley::VarDecl& decl) {
@@ -155,7 +169,14 @@ namespace MiniMC {
         }
 	wh_func->getStmt()->accept(*this);
 	auto cfa = MiniMC::Model::VIL::VILtoCFA{}.convert(*_internal->builder.getStatement(),_internal->frame);
-	_internal->prgm.addFunction(func_name, params, makeType(wh_func->returns()),  std::move(cfa), false, _internal->frame);
+	_internal->prgm.addFunction(
+          func_name,
+          params,
+          makeType(wh_func->returns()),
+          std::move(cfa),
+          false,
+          _internal->frame,
+          MiniMC::Model::ExternalFunctionKey{"", symb.getName()});
 	
 	
 	_internal->frame = _internal->frame.close();
