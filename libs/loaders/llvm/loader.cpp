@@ -48,16 +48,15 @@
 namespace MiniMC {
   namespace Loaders {
 
-    class FunctionNotDefined : public MiniMC::Support::WarningMessage {
+    class InvalidEntryPoint : public MiniMC::Support::ErrorMessage {
     public:
-      FunctionNotDefined (const std::string& funcname) : funcname(funcname) {}
+      InvalidEntryPoint(const std::string& funcname) : funcname(funcname) {}
       MiniMC::IO::ostream& to_string (MiniMC::IO::ostream& os) const override {
-	return os << loc.format (funcname);
+        return os << "LLVM entry point '" << funcname << "' is not a defined function";
       }
-      
+
     private:
       std::string funcname;
-      MiniMC::Support::Localiser loc{"Function '%1%' only declared in LLVM assembly. Treating it as a non-determinstic function"};
     };
     
     MiniMC::Model::TypeID getTypeID(llvm::Type* type);
@@ -143,7 +142,25 @@ namespace MiniMC {
  
       }
 
-      void instantiateFunction(llvm::Function& F, GLoadContext& lcontext, MiniMC::Model::Program& prgm, MiniMC::Support::Messager& mess) {
+      void instantiateFunction(llvm::Function& F,
+                               GLoadContext& lcontext,
+                               MiniMC::Model::Program& prgm) {
+        const auto function_symbol = function2symb.at(&F);
+        const MiniMC::Model::ExternalFunctionKey external_key{"", F.getName().str()};
+        if (F.isDeclaration()) {
+          if (F.getName() == "assert") {
+            // Calls to assert are lowered directly to the IR assertion instruction.
+            return;
+          }
+          MiniMC::Model::FunctionSignature signature;
+          for (const auto& argument : F.args()) {
+            signature.parameters.push_back(lcontext.getType(argument.getType()));
+          }
+          signature.return_type = lcontext.getType(F.getReturnType());
+          signature.varargs = F.isVarArg();
+          prgm.declareFunction(function_symbol, external_key, std::move(signature));
+          return;
+        }
 
         auto source_loc = std::make_shared<MiniMC::Model::SourceInfo>();
         std::string fname = F.getName().str();
@@ -190,30 +207,6 @@ namespace MiniMC {
           params.push_back(std::static_pointer_cast<MiniMC::Model::SymbolicConstant>(makeVariable(itt))->getValue());
         }
 
-        if (F.isDeclaration()) {
-          mess << FunctionNotDefined {F.getName().str()};
-	  
-          auto iinit = locinfoc.make();
-          auto init = cfg.makeLocation(frame.makeSymbol("init"), iinit);
-          auto einit = locinfoc.make();
-          auto end = cfg.makeLocation(frame.makeSymbol("exit"), einit);
-
-          cfg.setInitial(init);
-          {
-            MiniMC::Model::EdgeBuilder edgebuilder{cfg, init, end, frame};
-            if (returnTy->getTypeID() != MiniMC::Model::TypeID::Void) {
-	      edgebuilder.addInstr<MiniMC::Model::InstructionCode::Ret>(MiniMC::Model::Undef::make(returnTy));
-            }
-	    
-            else {
-              edgebuilder.addInstr<MiniMC::Model::InstructionCode::RetVoid>();
-            }
-          }
-	  
-          prgm.addFunction(function2symb.at (&F), params, returnTy,  std::move(cfg), F.isVarArg(), frame);
-        }
-
-        else {
           for (const llvm::BasicBlock& bb : F) {
             for (auto& inst : bb) {
               makeVar(&inst);
@@ -331,14 +324,21 @@ namespace MiniMC {
 	  }
 	
 	  
-          prgm.addFunction(function2symb.at(&F), params, returnTy,  std::move(cfg), F.isVarArg(), frame);
-        }
+        prgm.addFunction(function_symbol,
+                         params,
+                         returnTy,
+                         std::move(cfg),
+                         F.isVarArg(),
+                         frame,
+                         external_key);
       }
 
-      void instantiateFunctions(GLoadContext& lcontext, MiniMC::Model::Program& prgm, llvm::Module& module,  MiniMC::Support::Messager& mess) {
+      void instantiateFunctions(GLoadContext& lcontext,
+                                MiniMC::Model::Program& prgm,
+                                llvm::Module& module) {
         std::unordered_set<llvm::Function*> functions = createFunctionWorkList(module);
         for (auto& F : functions) {
-          instantiateFunction(*F, lcontext, prgm,mess);
+          instantiateFunction(*F, lcontext, prgm);
         }
       }
 
@@ -429,16 +429,22 @@ namespace MiniMC {
       }
       
       
-      void setupEntryPoints(MiniMC::Model::Program& prgm, MiniMC::Model::Register_ptr heap_mem) {
+      bool setupEntryPoints(MiniMC::Model::Program& prgm,
+                            MiniMC::Model::Register_ptr heap_mem,
+                            MiniMC::Support::Messager& mess) {
         for (const auto& e : entry) {
 	  
 	  if (auto symbol = prgm.getRootFrame().resolve (e)) {
-	    //auto func = prgm.getFunction(symbol.value());
+            if (!prgm.getFunction(symbol.value())) {
+              mess << InvalidEntryPoint{e};
+              return false;
+            }
 	    auto entry = createEntryPoint(stacksize, prgm, symbol.value(), {},MiniMC::Model::getRegisterPtr(*sp),heap_mem);
 	    
 	    prgm.addEntryPoint(entry);
 	  }
         }
+        return true;
       }
 
       virtual LoadResult readFromBuffer(std::unique_ptr<llvm::MemoryBuffer>& buffer, MiniMC::Support::Messager& mess,std::string f) {
@@ -461,9 +467,11 @@ namespace MiniMC {
 
         llvmModifications(*module,mess);
         loadGlobals(lcontext, prgm, *module,mess);
-        instantiateFunctions(lcontext, prgm, *module, mess);
+        instantiateFunctions(lcontext, prgm, *module);
 
-        setupEntryPoints(prgm,heap_mem_reg);
+        if (!setupEntryPoints(prgm, heap_mem_reg, mess)) {
+          return std::unexpected{MiniMC::Loaders::Error::LoadFailed};
+        }
 
         return prgm;
       }
