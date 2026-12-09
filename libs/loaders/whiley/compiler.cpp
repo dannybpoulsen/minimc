@@ -120,7 +120,11 @@ namespace MiniMC {
 	  
 	}
 
+	if (!params.empty())
+	  _internal->builder.InstrSequence();
 	prgm.getStmt().accept (*this);
+	if (!params.empty())
+	  _internal->builder.Sequence();
 	auto cfa = MiniMC::Model::VIL::VILtoCFA{}.convert(*_internal->builder.getStatement(),_internal->frame);
 	_internal->prgm.addFunction(main_func_symbol, params, MiniMC::Model::VoidType::get(),  std::move(cfa), false, _internal->frame);
 	_internal->prgm.addEntryPoint(main_func_symbol);
