@@ -20,7 +20,8 @@ void printBanner(std::ostream& os) {
 po::options_description transformOptions (SetupOptions& options) {
   po::options_description general("Transform Options");
   general.add_options()
-    ("transform.loadassert", boost::program_options::bool_switch(&options.transform.loadasserts) , "Instrument load in all functions");
+    ("transform.loadassert", boost::program_options::bool_switch(&options.transform.loadasserts),
+     "Deprecated: memory access validity checks are always enabled");
   return general;
 }
 

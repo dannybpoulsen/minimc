@@ -222,6 +222,8 @@ namespace MiniMC {
 	// PArameter is size to allocate
 	MemoryValue allocate(const MemoryValue&,const Value::Pointer&, const Value::I64&) ;
 	Value::Pointer  find_space(const MemoryValue&,const Value::I64&) ;
+	Value::Bool valid_pointer(const MemoryValue&, const Value::Pointer&) const;
+	Value::Bool checkFree(const MemoryValue&, const Value::Pointer&, const Value::I64&) const;
 	
 	
         MemoryValue free(const MemoryValue& m, const Value::Pointer&)  {return m;}

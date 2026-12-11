@@ -415,11 +415,11 @@ namespace MiniMC {
       }
 
       auto hash () const  {
-	return std::hash<std::bitset<1>>{}(sets);
+	return std::hash<std::bitset<2>>{}(sets);
       }
       
     private:
-      std::bitset<1> sets;
+      std::bitset<2> sets;
     };
 
 
@@ -601,7 +601,7 @@ namespace MiniMC {
     class StateBuilder : public MiniMC::CPA::StateBuilder{
       using Value = ValDef::Val;
     public:
-      StateBuilder(ValDef d) : valdef(d) {
+      StateBuilder(ValDef d, const MiniMC::Model::Program& program) : valdef(d), program(program) {
 	path = valdef.ops().create(MiniMC::Model::Bool(true));
         }
       MiniMC::CPA::State_ptr build() override{
@@ -613,8 +613,8 @@ namespace MiniMC {
         persistent = MiniMC::Model::VariableMap<typename ValDef::Val>{
 	    frame.numberOfRegisters(MiniMC::Model::RegType::Persistent)};
 	for (auto [_, reg] : frame.local_registers(MiniMC::Model::RegType::Persistent)) {
-	  persistent.set(*reg,valdef.ops().defaultValue (*reg->getType()));
-	}
+          persistent.set(*reg, defaultValue(*reg));
+        }
 	return *this;
       }
 
@@ -674,7 +674,7 @@ namespace MiniMC {
 
         EvaluationContext<Value,decltype(memops)> regstore {cs,persistent,valdef.memops(),*_scontext};
 	for (auto [_, reg] : frame.local_registers(MiniMC::Model::RegType::CPU)) {
-	  auto val = ops.defaultValue (*reg->getType ());
+	  auto val = defaultValue(*reg);
 	  regstore.saveValue (*reg,std::move(val));
         }
 	/*for (auto [_, reg] : frame.local_registers(MiniMC::Model::RegType::Meta)) {
@@ -708,7 +708,23 @@ namespace MiniMC {
       }        
       
     private:
+      Value defaultValue(const MiniMC::Model::Register& reg) const {
+        auto value = valdef.ops().defaultValue(*reg.getType());
+        if (reg.getType()->getTypeID() == MiniMC::Model::TypeID::Memory) {
+          value = Value::visit(
+            MiniMC::Support::Overload{
+              [this, &reg](Value::Memory memory) {
+                memory.setMemorySpaceId(program.getMemorySpaceId(reg).value_or(0));
+                return Value{std::move(memory)};
+              },
+              [](auto value) { return Value{std::move(value)}; }},
+            value);
+        }
+        return value;
+      }
+
       ValDef valdef;      
+      const MiniMC::Model::Program& program;
       std::vector<ActivationStack<Value>> stack;
       MiniMC::Model::VariableMap<Value> persistent{0};
       std::shared_ptr<MiniMC::CPA::Common::StaticContext<Value>> _scontext = std::make_shared<MiniMC::CPA::Common::StaticContext<Value>>();
@@ -752,7 +768,7 @@ namespace MiniMC {
       template<class...Args>
       CPA (Args... args) : valdef(args...) {}
       State_ptr makeInitialState(const InitialiseDescr& descr) override {
-	StateBuilder<ValDef> builder{valdef};
+	StateBuilder<ValDef> builder{valdef, descr.getProgram()};
         builder.addPersistentRegisters(descr.getProgram().getRootFrame());
 	
         for (auto& block : descr.getHeap().blocks()) {

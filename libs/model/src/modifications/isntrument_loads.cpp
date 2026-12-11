@@ -23,17 +23,30 @@ namespace MiniMC {
 		    MiniMC::Model::ExpressionBuilder builder;
 		    (builder << load.mem().shared_from_this() << load.addr().shared_from_this()).ValidPointer();
 		    stream.add<VMInstructionCode::Assert> (builder.get());
-		    (builder << load.mem().shared_from_this() << load.addr().shared_from_this()).I64(load.loadType()->getSize()).PtrAdd().ValidPointer();
-		    stream.add<VMInstructionCode::Assert> (builder.get());
+                    const auto size = load.loadType()->getSize();
+                    if (size > 1) {
+                      (builder << load.mem().shared_from_this() << load.addr().shared_from_this())
+                        .I64(size - 1).PtrAdd().ValidPointer();
+                      stream.add<VMInstructionCode::Assert> (builder.get());
+                    }
 		  },
 		    [&stream](MiniMC::Model::StoreExpr& store) {
 		    MiniMC::Model::ExpressionBuilder builder;
 		    (builder << store.storeto().shared_from_this() << store.addr().shared_from_this()).ValidPointer();
 		    stream.add<VMInstructionCode::Assert> (builder.get());
-		    (builder << store.storeto().shared_from_this() << store.addr().shared_from_this()).I64(store.storee().getType()->getSize()).PtrAdd().ValidPointer();
-		    stream.add<VMInstructionCode::Assert> (builder.get());
+                    const auto size = store.storee().getType()->getSize();
+                    if (size > 1) {
+                      (builder << store.storeto().shared_from_this() << store.addr().shared_from_this())
+                        .I64(size - 1).PtrAdd().ValidPointer();
+                      stream.add<VMInstructionCode::Assert> (builder.get());
+                    }
 		    },
-		    MiniMC::Support::Ignore {}
+		      [&stream](MiniMC::Model::FreeExpr& free) {
+		      MiniMC::Model::ExpressionBuilder builder;
+		      (builder << free.memory().shared_from_this() << free.pointer().shared_from_this()).ValidPointer();
+		      stream.add<VMInstructionCode::Assert> (builder.get());
+		    },
+		      MiniMC::Support::Ignore {}
 		}
 		, *expr);
 	      
@@ -54,4 +67,3 @@ namespace MiniMC {
     }
   }
 }
-

@@ -15,6 +15,7 @@ namespace MiniMC::Model {
       std::unordered_map<std::string, Register_ptr> registers;
       std::unordered_map<func_t, func_t> function_ids;
       std::unordered_map<func_t, func_t> heap_ids;
+      std::unordered_map<func_t, memory_space_t> heap_memory_spaces;
     };
 
     struct LinkFailure {
@@ -38,7 +39,10 @@ namespace MiniMC::Model {
           return entry.first != entry.second;
         });
       };
-      return changed(source.function_ids) || changed(source.heap_ids);
+      return changed(source.function_ids) || changed(source.heap_ids) ||
+             std::ranges::any_of(source.heap_memory_spaces, [](const auto& entry) {
+               return entry.second != 0;
+             });
     }
 
     std::string functionName(const Function_ptr& function) {
@@ -95,7 +99,7 @@ namespace MiniMC::Model {
 
     template<class PointerType>
     bool remapPointer(PointerType& pointer, const SourceMap& source) {
-      const auto segment = static_cast<PointerSegments>(pointer.segment);
+      const auto segment = pointer.getSegment();
       const auto old_id = static_cast<func_t>(pointer.base);
       const std::unordered_map<func_t, func_t>* mapping = nullptr;
 
@@ -117,6 +121,15 @@ namespace MiniMC::Model {
         fail(LinkErrorCode::InvalidFunctionReference, std::to_string(old_id));
       }
       pointer.base = static_cast<Base>(found->second);
+      if constexpr (sizeof(decltype(pointer.segment)) > 1) {
+        if (segment == PointerSegments::Heap) {
+          const auto memory_space = source.heap_memory_spaces.find(old_id);
+          if (memory_space == source.heap_memory_spaces.end()) {
+            fail(LinkErrorCode::InvalidFunctionReference, std::to_string(old_id));
+          }
+          pointer.setMemorySpaceId(memory_space->second);
+        }
+      }
       return true;
     }
 
@@ -236,10 +249,17 @@ namespace MiniMC::Model {
     void copyRootRegisters(const Program& original,
                            Program& linked,
                            SourceMap& source,
-                           std::size_t source_index) {
+                           std::size_t source_index,
+                           std::size_t& next_memory_space) {
       for (const auto& [symbol, reg] : original.getRootFrame().local_registers()) {
         auto name = "source" + std::to_string(source_index) + "_" + symbol.getName();
         auto copied = linked.getRootFrame().makeRegister(name, reg->getType(), reg->getRegType());
+        if (reg->getType()->getTypeID() == TypeID::Memory) {
+          if (next_memory_space > std::numeric_limits<memory_space_t>::max()) {
+            fail(LinkErrorCode::TooManyMemorySpaces);
+          }
+          linked.setMemorySpaceId(*copied, static_cast<memory_space_t>(next_memory_space++));
+        }
         source.symbols.emplace(symbol.getFullName(), copied->getSymbol());
         source.registers.emplace(symbol.getFullName(), copied);
       }
@@ -257,6 +277,15 @@ namespace MiniMC::Model {
         if (!source.heap_ids.emplace(old_base, static_cast<func_t>(next_heap++)).second) {
           fail(LinkErrorCode::InvalidFunctionReference, std::to_string(old_base));
         }
+        memory_space_t memory_space{0};
+        if (block.heap_register) {
+          const auto register_found = source.registers.find(block.heap_register->getSymbol().getFullName());
+          if (register_found == source.registers.end()) {
+            fail(LinkErrorCode::InvalidFunctionReference, block.heap_register->getSymbol().getFullName());
+          }
+          memory_space = linked.getMemorySpaceId(*register_found->second).value_or(0);
+        }
+        source.heap_memory_spaces.emplace(old_base, memory_space);
         auto symbol = linked.getRootFrame().makeFresh(block.getSymbol().getName());
         source.symbols.emplace(block.getSymbol().getFullName(), std::move(symbol));
       }
@@ -272,6 +301,9 @@ namespace MiniMC::Model {
         const auto new_base = source.heap_ids.at(static_cast<func_t>(old_pointer.base));
         auto pointer = old_pointer;
         pointer.base = new_base;
+        if constexpr (sizeof(decltype(pointer.segment)) > 1) {
+          pointer.setMemorySpaceId(source.heap_memory_spaces.at(static_cast<func_t>(old_pointer.base)));
+        }
         auto value = block.value
           ? remapValue(*block.value, source, function_symbols, external_function_symbols)
           : nullptr;
@@ -295,11 +327,18 @@ namespace MiniMC::Model {
                               Program& linked,
                               SourceMap& source,
                               const std::unordered_map<std::string, Symbol>& function_symbols,
-                              const ExternalFunctionSymbols& external_function_symbols) {
+                              const ExternalFunctionSymbols& external_function_symbols,
+                              std::size_t& next_memory_space) {
       auto function_symbol = source.symbols.at(functionName(function));
       auto frame = linked.getRootFrame().create(function_symbol.getName());
       for (const auto& [symbol, reg] : function->getFrame().local_registers()) {
         auto copied = frame.makeRegister(symbol.getName(), reg->getType(), reg->getRegType());
+        if (reg->getType()->getTypeID() == TypeID::Memory) {
+          if (next_memory_space > std::numeric_limits<memory_space_t>::max()) {
+            fail(LinkErrorCode::TooManyMemorySpaces);
+          }
+          linked.setMemorySpaceId(*copied, static_cast<memory_space_t>(next_memory_space++));
+        }
         source.symbols.emplace(symbol.getFullName(), copied->getSymbol());
         source.registers.emplace(symbol.getFullName(), copied);
       }
@@ -393,8 +432,9 @@ namespace MiniMC::Model {
         }
 
         std::size_t next_heap = 1;
+        std::size_t next_memory_space = 1;
         for (std::size_t i = 0; i < programs.size(); ++i) {
-          copyRootRegisters(*programs[i], *linked, source_maps[i], i);
+          copyRootRegisters(*programs[i], *linked, source_maps[i], i, next_memory_space);
           copyHeapMap(*programs[i], *linked, source_maps[i], next_heap);
         }
 
@@ -407,7 +447,8 @@ namespace MiniMC::Model {
         for (std::size_t i = 0; i < programs.size(); ++i) {
           for (const auto& function : programs[i]->getFunctions()) {
             copyFunction(
-              function, *linked, source_maps[i], function_symbols, external_function_symbols);
+              function, *linked, source_maps[i], function_symbols, external_function_symbols,
+              next_memory_space);
           }
         }
 

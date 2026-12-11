@@ -5,6 +5,8 @@
 #include "minimc/vm/vmt.hpp"
 #include "minimc/hash/hashing.hpp"
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace SMTLib {
   class Term;
@@ -58,9 +60,21 @@ namespace MiniMC {
 
       class MemoryValue : public MiniMC::Hash::RandomHash {
       public:
+	struct Allocation {
+	  SMTLib::Term_ptr pointer;
+	  SMTLib::Term_ptr size;
+	};
+
 	static MemoryValue construct_empty_memory (SMTLib::TermBuilder& builder); 
 	MemoryValue () {}
-        MemoryValue (MiniMC::Model::base_t next_block,SMTLib::Term_ptr mem_var) : next_block(next_block),mem_var(mem_var) {}
+        MemoryValue (MiniMC::Model::base_t next_block,
+                     SMTLib::Term_ptr mem_var,
+                     MiniMC::Model::memory_space_t memory_space_id = 0,
+                     std::vector<Allocation> allocations = {})
+          : next_block(next_block),
+            mem_var(std::move(mem_var)),
+            memory_space_id(memory_space_id),
+            allocations(std::move(allocations)) {}
 	
 	MemoryValue (const MemoryValue&) = default;
 	MemoryValue (MemoryValue&&) = default;
@@ -71,10 +85,18 @@ namespace MiniMC {
 	
 	auto& getMemVar () const {return mem_var;}
 	auto getNextBlock () const {return next_block;}
+	auto getMemorySpaceId() const { return memory_space_id; }
+	void setMemorySpaceId(MiniMC::Model::memory_space_t id) { memory_space_id = id; }
+	auto& getAllocations() const { return allocations; }
+	void addAllocation(SMTLib::Term_ptr pointer, SMTLib::Term_ptr size) {
+	  allocations.push_back({std::move(pointer), std::move(size)});
+	}
 	std::ostream& output(std::ostream& os) const;
       private:
 	MiniMC::Model::base_t next_block = 0;
 	SMTLib::Term_ptr mem_var{nullptr};
+	MiniMC::Model::memory_space_t memory_space_id{0};
+	std::vector<Allocation> allocations;
 	
       };
       

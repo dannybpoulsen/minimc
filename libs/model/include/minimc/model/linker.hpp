@@ -19,6 +19,7 @@ namespace MiniMC::Model {
     InvalidFunctionReference,
     TooManyFunctions,
     TooManyHeapBlocks,
+    TooManyMemorySpaces,
     UnsupportedAggregateRelocation
   };
 

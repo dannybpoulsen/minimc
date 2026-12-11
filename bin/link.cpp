@@ -98,6 +98,9 @@ public:
       case MiniMC::Model::LinkErrorCode::TooManyHeapBlocks:
         message += ": too many heap blocks";
         break;
+      case MiniMC::Model::LinkErrorCode::TooManyMemorySpaces:
+        message += ": too many memory spaces";
+        break;
       case MiniMC::Model::LinkErrorCode::UnsupportedAggregateRelocation:
         message += ": unsupported aggregate relocation";
         break;

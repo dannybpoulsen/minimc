@@ -16,9 +16,7 @@ MiniMC::Model::Program transformProgram(
   MiniMC::Model::Modifications::ProgramManager manager;
   using namespace MiniMC::Model::Modifications;
 
-  if (options.loadasserts) {
-    manager.add<InstrumentLoads>();
-  }
+  manager.add<InstrumentLoads>();
   if (options.lower_phi) {
     manager.add<LowerPhi>();
   }

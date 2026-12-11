@@ -43,6 +43,10 @@ namespace MiniMC {
       void addAssumption (State& st, T::Bool b) {
 	st.setPathform (operations.BoolAnd (st.getPathform (),b));			
       }
+
+      bool isMemoryAccessCheck(const MiniMC::Model::Value& expression) const {
+        return dynamic_cast<const MiniMC::Model::ValidPointerExpr*>(&expression) != nullptr;
+      }
       
       template <class Value>
       auto castPtrToAppropriateInteger(const Value& v) {
@@ -82,10 +86,14 @@ namespace MiniMC {
 	    co_yield state;
 	} 
 	else if constexpr (op == MiniMC::Model::VMInstructionCode::Assert) {
+          const bool is_memory_access_check = isMemoryAccessCheck(*content.expr);
 	  if (obj.boolState () == TriBool::False) {
 	    auto nstate = ostate.lcopy ();
 	    addAssumption (*nstate,operations.BoolNegate(obj));
 	    nstate->setFlag (MiniMC::VMT::FlagType::AssertViolated);
+            if (is_memory_access_check) {
+              nstate->setFlag(MiniMC::VMT::FlagType::InvalidAccess);
+            }
 	    co_yield nstate;
 	  }
 
@@ -101,14 +109,15 @@ namespace MiniMC {
 
 	    auto fstate = ostate.lcopy ();
 	    fstate->setFlag (MiniMC::VMT::FlagType::AssertViolated);
+            if (is_memory_access_check) {
+              fstate->setFlag(MiniMC::VMT::FlagType::InvalidAccess);
+            }
 	    
 	    addAssumption (*fstate,operations.BoolNegate(obj));
 	    co_yield fstate;
 	  
 	    
 	  }
-	  if (obj.boolState () != TriBool::False)
-	    co_yield state;
 	} else
 	  throw NotImplemented<op>();
       
@@ -295,7 +304,8 @@ namespace MiniMC {
       for (it = instr.begin(); it != end;  ++it) {
 	std::vector<std::shared_ptr<State>> newlist;
 	for (auto cstate : worklist) {
-	  if (cstate->isSet (MiniMC::VMT::FlagType::AssertViolated)) {
+	  if (cstate->isSet (MiniMC::VMT::FlagType::AssertViolated) ||
+              cstate->isSet (MiniMC::VMT::FlagType::InvalidAccess)) {
 	    newlist.push_back (cstate);
 	  }
 	  else {

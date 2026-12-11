@@ -258,13 +258,20 @@ TEST_CASE("linking remaps colliding heap identities and heap registers") {
   auto result = linkPrograms(first, second);
   REQUIRE(result);
   std::vector<func_t> heap_ids;
+  std::vector<memory_space_t> memory_space_ids;
   std::vector<Register_ptr> heap_registers;
   for (auto& block : result.value()->getHeapLayout().blocks()) {
     heap_ids.push_back(block.baseobj->getValue().base);
+    memory_space_ids.push_back(block.baseobj->getValue().getMemorySpaceId());
     heap_registers.push_back(block.heap_register);
   }
   REQUIRE(heap_ids.size() == 2);
   CHECK(heap_ids[0] != heap_ids[1]);
+  REQUIRE(result.value()->getMemorySpaceId(*heap_registers[0]));
+  REQUIRE(result.value()->getMemorySpaceId(*heap_registers[1]));
+  CHECK(memory_space_ids[0] == *result.value()->getMemorySpaceId(*heap_registers[0]));
+  CHECK(memory_space_ids[1] == *result.value()->getMemorySpaceId(*heap_registers[1]));
+  CHECK(memory_space_ids[0] != memory_space_ids[1]);
   CHECK(heap_registers[0] != first_register);
   CHECK(heap_registers[1] != second_register);
 }

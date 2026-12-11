@@ -56,10 +56,13 @@ namespace MiniMC {
 	auto& getBlock () const {return block;}
 	auto getMemoryValue() const {return value;}
 	void setMemoryValue(MiniMC::Model::Value_ptr&& v) { value = std::move(v); }
+	MiniMC::Model::memory_space_t getMemorySpaceId() const { return memory_space_id; }
+	void setMemorySpaceId(MiniMC::Model::memory_space_t id) { memory_space_id = id; }
 	static constexpr MiniMC::Model::TypeID tid ()  {return MiniMC::Model::TypeID::Memory;}
       private:
 	MiniMC::Model::Value_ptr value;
 	std::vector<AllocBlock> block;
+	MiniMC::Model::memory_space_t memory_space_id{0};
       };
 
       template<MiniMC::Model::TypeID id>
@@ -522,13 +525,13 @@ namespace MiniMC {
 	  MiniMC::Model::ExpressionBuilder builder;
 	  builder << std::make_shared<MiniMC::Model::Bool> (true);
 	  for (auto& alloc : m.getBlock()) {
-	    (builder << p.getValue () << alloc.pointer).SLt ();
-	    (builder << p.getValue() << alloc.pointer << alloc.size).PtrAdd ().SGt ();
-	    builder.LogAnd().LogNot();
-	    builder.LogAnd();
+	    builder << p.getValue() << alloc.pointer;
+	    builder.UGe();
+	    builder << p.getValue() << alloc.pointer << alloc.size;
+	    builder.PtrAdd().ULt();
+	    builder.LogAnd().LogNot().LogAnd();
 	  }
-
-	  builder.LogNot();
+          builder.LogNot();
 	  return Value::Bool{builder.get()};
 	  
 	}
@@ -557,11 +560,13 @@ namespace MiniMC {
 	  return Value::Bool{builder.get()};
 	}
 	
-	Value::Pointer find_space(const Value::Memory&, const Value::I64&) const {
+	Value::Pointer find_space(const Value::Memory& mem, const Value::I64&) const {
 	  MiniMC::Model::ExpressionBuilder builder;
 	  
 	  builder.I64(0);
-	  builder.I16 (static_cast<MiniMC::BV16>(MiniMC::Model::PointerSegments::Heap));
+	  builder.I16(static_cast<MiniMC::BV16>(
+            (static_cast<MiniMC::BV16>(mem.getMemorySpaceId()) << 8) |
+            static_cast<MiniMC::BV16>(MiniMC::Model::PointerSegments::Heap)));
 	  builder.pushI64Type();
 	  builder.ZExt();
 	  builder.I64 (64-16);

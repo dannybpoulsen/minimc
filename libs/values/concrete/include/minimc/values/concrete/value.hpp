@@ -143,6 +143,8 @@ namespace MiniMC {
 	std::generator<std::pair<MiniMC::Model::pointer_t,HeapEntry>> entries () const ;
 	MemoryValue deep_copy () const;
 	MiniMC::Hash::hash_t hash() const;
+	MiniMC::Model::memory_space_t getMemorySpaceId() const;
+	void setMemorySpaceId(MiniMC::Model::memory_space_t);
 	
       };
 

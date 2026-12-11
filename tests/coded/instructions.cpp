@@ -13,6 +13,7 @@
 #include "minimc/algorithms/reachability.hpp"
 #include "minimc/loaders/loader.hpp"
 #include "minimc/support/overload.hpp"
+#include "minimc/values/concrete/concrete.hpp"
 
 TEST_CASE("Registers are variables, not values") {
   static_assert(!std::is_base_of_v<MiniMC::Model::Value, MiniMC::Model::Register>);
@@ -31,6 +32,99 @@ TEST_CASE("Registers are variables, not values") {
   CHECK(&MiniMC::Model::getRegister(borrowed_value) == reg.get());
   CHECK(reg.use_count() == owner_count);
   CHECK(MiniMC::Model::getRegisterPtr(*value) == reg);
+}
+
+TEST_CASE("Concrete memory spaces keep equal heap bases distinct") {
+  using namespace MiniMC;
+  using namespace MiniMC::VMT::Concrete;
+
+  Memory memory;
+  MemoryValue first;
+  MemoryValue second;
+  first.setMemorySpaceId(1);
+  second.setMemorySpaceId(2);
+
+  const Model::pointer_t first_pointer = Model::pointer_t::makeHeapPointer(7, 0, 1);
+  const Model::pointer_t second_pointer = Model::pointer_t::makeHeapPointer(7, 0, 2);
+  const Value::Pointer first_value{first_pointer};
+  const Value::Pointer second_value{second_pointer};
+  const Value::I64 allocation_size{4};
+
+  first = memory.allocate(first, first_value, allocation_size);
+  second = memory.allocate(second, second_value, allocation_size);
+  first = memory.store(first, first_value, Value::I8{0x11});
+  second = memory.store(second, second_value, Value::I8{0x22});
+
+  CHECK(memory.valid_pointer(first, first_value).getValue());
+  CHECK(memory.valid_pointer(second, second_value).getValue());
+  CHECK_FALSE(memory.valid_pointer(first, second_value).getValue());
+  CHECK_FALSE(memory.valid_pointer(second, first_value).getValue());
+  CHECK_THROWS_AS(memory.store(second, first_value, Value::I8{0x33}),
+                  Support::InvalidPointer);
+
+  auto first_bytes = memory.loadBytes(first, first_value, 1);
+  auto second_bytes = memory.loadBytes(second, second_value, 1);
+  auto first_byte = first_bytes.begin();
+  auto second_byte = second_bytes.begin();
+  REQUIRE(first_byte != first_bytes.end());
+  REQUIRE(second_byte != second_bytes.end());
+  CHECK((*first_byte).getValue() == 0x11);
+  CHECK((*second_byte).getValue() == 0x22);
+}
+
+TEST_CASE("Invalid memory provenance flags the path and skips later instructions") {
+  using namespace MiniMC;
+  using namespace MiniMC::Model;
+
+  Program program;
+  auto memory = program.getRootFrame().makeRegister(
+      "memory", MemoryType::get(), RegType::Persistent);
+  auto frame = program.getRootFrame().create("main");
+  auto result = frame.makeRegister("result", I8Type::get());
+
+  ExpressionBuilder validity;
+  validity << makeRegisterValue(*memory)
+           << Pointer::make(pointer_t::makeHeapPointer(7, 0, 1));
+  validity.ValidPointer();
+
+  InstructionStream instructions;
+  instructions.add<VMInstructionCode::Assert>(validity.get());
+  instructions.add<VMInstructionCode::Assign>(result, I8Integer::make(1));
+
+  CFA cfa;
+  auto initial = cfa.makeLocation(
+      program.getRootFrame().makeFresh(), LocationInfo{{}, frame});
+  auto exit = cfa.makeLocation(
+      program.getRootFrame().makeFresh(), LocationInfo{{}, frame});
+  cfa.setInitial(initial);
+  cfa.makeEdge(initial, exit, std::move(instructions));
+  auto function_symbol = program.getRootFrame().makeFresh();
+  auto function = program.addFunction(
+      function_symbol, {}, VoidType::get(), std::move(cfa), false, frame);
+
+  CPA::Concrete::CPA cpa{NonDetGenerator{}};
+  auto initial_state = cpa.makeInitialState({{function_symbol}, {}, program});
+  auto transfer = cpa.makeTransfer(program);
+  CPA::State_ptr result_state;
+  for (auto edge = function->getCFA().getInitialLocation()->ebegin();
+       edge != function->getCFA().getInitialLocation()->eend();
+       ++edge) {
+    for (auto state : transfer->doTransfer(*initial_state, {*edge, 0})) {
+      result_state = std::move(state);
+    }
+  }
+
+  REQUIRE(result_state != nullptr);
+  CHECK(result_state->isSet(VMT::FlagType::InvalidAccess));
+  CHECK(result_state->isSet(VMT::FlagType::AssertViolated));
+  auto query = result_state->getBuilder().buildValue(0, *makeRegisterValue(*result));
+  auto value = result_state->getConcretizer()->evaluate(*query);
+  const auto result_value = visitValue(
+      Support::Overload{
+          [](const I8Integer& integer) { return integer.getValue(); },
+          Support::Error<BV8>{}},
+      *value);
+  CHECK(result_value == 0);
 }
 
 TEST_CASE("Add") {

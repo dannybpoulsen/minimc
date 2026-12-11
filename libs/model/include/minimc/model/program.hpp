@@ -3,6 +3,8 @@
 
 #include "minimc/model/function.hpp"
 
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace MiniMC {
@@ -82,6 +84,18 @@ namespace MiniMC {
       
       HeapLayout& getHeapLayout () {return heaplayout;}
       const HeapLayout& getHeapLayout () const  {return heaplayout;}
+
+      void setMemorySpaceId(const Register& reg, memory_space_t id) {
+        memory_spaces.insert_or_assign(reg.getSymbol().getFullName(), id);
+      }
+
+      std::optional<memory_space_t> getMemorySpaceId(const Register& reg) const {
+        const auto found = memory_spaces.find(reg.getSymbol().getFullName());
+        if (found == memory_spaces.end()) {
+          return std::nullopt;
+        }
+        return found->second;
+      }
       
       auto& getRootFrame () {return frame;}
       auto& getRootFrame () const {return frame;}
@@ -92,6 +106,7 @@ namespace MiniMC {
       std::vector<Symbol> entrypoints;
       SymbolTable<Function_ptr> function_map;
       HeapLayout heaplayout;
+      std::unordered_map<std::string, memory_space_t> memory_spaces;
       MiniMC::Model::Frame frame{"prgm"};
       
     };

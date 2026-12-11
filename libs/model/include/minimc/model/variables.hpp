@@ -39,6 +39,7 @@ namespace MiniMC {
   using func_t = base_t;
   using proc_t = base_t;
   using offset_t = BV32; // decltype(pointer_t::offset);
+  using memory_space_t = BV8;
     
   
 
@@ -79,6 +80,28 @@ namespace MiniMC {
     
     bool is_null () const {return base == 0 && segment == 0 && offset == 0;}
 
+    PointerSegments getSegment() const {
+      if constexpr (sizeof(seg_t) > 1) {
+        return static_cast<PointerSegments>(segment & 0xFF);
+      }
+      return static_cast<PointerSegments>(segment);
+    }
+
+    memory_space_t getMemorySpaceId() const {
+      if constexpr (sizeof(seg_t) > 1) {
+        return static_cast<memory_space_t>(segment >> 8);
+      }
+      return 0;
+    }
+
+    void setMemorySpaceId(memory_space_t id) {
+      if constexpr (sizeof(seg_t) > 1) {
+        segment = static_cast<seg_t>((segment & 0xFF) | (static_cast<seg_t>(id) << 8));
+      } else {
+        (void)id;
+      }
+    }
+
     static auto makeFunctionPointer (func_t f) {
       pointer_struct<seg_t,base_t,offset_t,Ptrbv> ptr{};
       ptr.segment = static_cast<decltype(ptr.segment)> (PointerSegments::Function);
@@ -95,9 +118,10 @@ namespace MiniMC {
       return ptr;
     }
 
-    static auto makeHeapPointer (base_t f,offset_t o) {
+    static auto makeHeapPointer (base_t f,offset_t o, memory_space_t memory_space = 0) {
       pointer_struct<seg_t,base_t,offset_t,Ptrbv> ptr{};
       ptr.segment = static_cast<decltype(ptr.segment)> (PointerSegments::Heap);
+      ptr.setMemorySpaceId(memory_space);
       ptr.base = f;
       ptr.offset = o;
       return ptr;
@@ -121,7 +145,7 @@ namespace MiniMC {
 
     MiniMC::Hash::hash_t hash ()  const {
       MiniMC::Hash::Hasher hash{};
-      hash << base << base << offset;
+      hash << segment << base << offset;
       return hash;
     }
       
@@ -183,7 +207,11 @@ namespace MiniMC {
     if (is_null(p)) {
       return os << std::string("nullptr", 7);
     }
-    return os << static_cast<BV8> (p.segment) << "(" << static_cast<int64_t>(p.base) << "+" << p.offset << ")";
+    os << static_cast<BV8>(p.getSegment());
+    if (p.getMemorySpaceId() != 0) {
+      os << "@" << static_cast<unsigned>(p.getMemorySpaceId());
+    }
+    return os << "(" << static_cast<int64_t>(p.base) << "+" << p.offset << ")";
   }
     
     

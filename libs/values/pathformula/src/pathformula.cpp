@@ -10,6 +10,8 @@
 
 #include "minimc/smt/smt.hpp"
 #include <sstream>
+#include <atomic>
+
 namespace MiniMC {
   namespace VMT {
     namespace Pathformula {
@@ -104,21 +106,77 @@ namespace MiniMC {
       
       
 
-      MemoryValue  Memory::allocate(const MemoryValue& mem, const Value::Pointer& , const Value::I64&) {
-	return MemoryValue (mem.getNextBlock()+1,mem.getMemVar());
+      MemoryValue  Memory::allocate(const MemoryValue& mem,
+                                    const Value::Pointer& pointer,
+                                    const Value::I64& size) {
+        auto allocated = mem;
+        allocated.addAllocation(pointer.getTerm(), size.getTerm());
+	return MemoryValue (mem.getNextBlock()+1,
+                            mem.getMemVar(),
+                            mem.getMemorySpaceId(),
+                            allocated.getAllocations());
       }
       
       Value::Pointer  Memory::find_space(const MemoryValue& mem, const Value::I64&) {
 	MiniMC::Util::PointerHelper helper {builder};
-	return helper.makeHeapPointer (mem.getNextBlock(),0);
+	return Value::Pointer{helper.makeHeapPointer(
+          mem.getNextBlock(), 0, mem.getMemorySpaceId())};
+      }
+
+      Value::Bool Memory::valid_pointer(const MemoryValue& mem, const Value::Pointer& pointer) const {
+        auto valid_allocation = builder->makeBoolConst(false);
+        for (const auto& allocation : mem.getAllocations()) {
+          auto pointer_segment = builder->buildTerm(
+            SMTLib::Ops::Extract, {pointer.getTerm()}, {63, 48});
+          auto allocation_segment = builder->buildTerm(
+            SMTLib::Ops::Extract, {allocation.pointer}, {63, 48});
+          auto same_segment = builder->buildTerm(
+            SMTLib::Ops::Equal, {pointer_segment, allocation_segment});
+          auto pointer_base = builder->buildTerm(
+            SMTLib::Ops::Extract, {pointer.getTerm()}, {47, 32});
+          auto allocation_base = builder->buildTerm(
+            SMTLib::Ops::Extract, {allocation.pointer}, {47, 32});
+          auto same_base = builder->buildTerm(
+            SMTLib::Ops::Equal, {pointer_base, allocation_base});
+          auto pointer_offset = builder->buildTerm(
+            SMTLib::Ops::Extract, {pointer.getTerm()}, {31, 0});
+          auto allocation_offset = builder->buildTerm(
+            SMTLib::Ops::Extract, {allocation.pointer}, {31, 0});
+          auto pointer_offset_64 = builder->buildTerm(
+            SMTLib::Ops::ZExt, {pointer_offset}, {32});
+          auto allocation_offset_64 = builder->buildTerm(
+            SMTLib::Ops::ZExt, {allocation_offset}, {32});
+          auto at_or_after_base = builder->buildTerm(
+            SMTLib::Ops::BVUGEq, {pointer_offset_64, allocation_offset_64});
+          auto end = builder->buildTerm(
+            SMTLib::Ops::BVAdd, {allocation_offset_64, allocation.size});
+          auto before_end = builder->buildTerm(
+            SMTLib::Ops::BVULt, {pointer_offset_64, end});
+          auto same_owner = builder->buildTerm(
+            SMTLib::Ops::And, {same_segment, same_base});
+          auto in_bounds = builder->buildTerm(
+            SMTLib::Ops::And, {at_or_after_base, before_end});
+          auto within = builder->buildTerm(SMTLib::Ops::And, {same_owner, in_bounds});
+          valid_allocation = builder->buildTerm(SMTLib::Ops::Or, {valid_allocation, within});
+        }
+        return Value::Bool{std::move(valid_allocation)};
+      }
+
+      Value::Bool Memory::checkFree(const MemoryValue& mem,
+                                    const Value::Pointer& pointer,
+                                    const Value::I64&) const {
+        return Value::Bool{builder->buildTerm(
+          SMTLib::Ops::Not, {valid_pointer(mem, pointer).getTerm()})};
       }
 	
 
       MemoryValue MemoryValue::construct_empty_memory (SMTLib::TermBuilder& builder) {
+        static std::atomic<std::size_t> next_memory_variable{0};
 	auto arr_sort = builder.makeSort(
 					  SMTLib::SortKind::Array, {builder.makeBVSort(Value::Pointer::intbitsize()),
 								   builder.makeBVSort(8)});
-	auto mem_var = builder.makeVar(arr_sort, "Mem_mm");
+	auto mem_var = builder.makeVar(
+          arr_sort, "Mem_mm_" + std::to_string(next_memory_variable.fetch_add(1)));
 	return MemoryValue (0,mem_var);
       }
       
@@ -160,44 +218,44 @@ namespace MiniMC {
       MemoryValue Memory::store(const MemoryValue& mem, const Value::Pointer& ptr, const Value::I8& val) const  {
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = write<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return 	MemoryValue(mem.getNextBlock(),mem_var);
+	return 	MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       
       }
 
       MemoryValue  Memory::store(const MemoryValue& mem,const Value::Pointer& ptr, const Value::I16& val) const{
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = write<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return MemoryValue(mem.getNextBlock(),mem_var);
+	return MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       }
       
       MemoryValue Memory::store(const MemoryValue& mem,const Value::Pointer& ptr, const Value::I32& val)  const{
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = write<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return MemoryValue(mem.getNextBlock(),mem_var);
+	return MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       }
 
       MemoryValue Memory::store(const MemoryValue& mem,const Value::Pointer& ptr, const Value::I64& val)  const{
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = write<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return MemoryValue(mem.getNextBlock(),mem_var);
+	return MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       }
 
       MemoryValue Memory::store(const MemoryValue& mem,const Value::Pointer& ptr, const Value::Pointer& val) const{
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = write<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return MemoryValue(mem.getNextBlock(),mem_var);
+	return MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       }
 
       MemoryValue Memory::store(const MemoryValue& mem,const Value::Pointer& ptr, const Value::Pointer32& val) const{
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = write<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return MemoryValue(mem.getNextBlock(),mem_var);
+	return MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       }
 
       MemoryValue Memory::store(const MemoryValue& mem,const Value::Pointer& ptr, const Value::Aggregate& val) const {
 	auto old_mem_var = mem.getMemVar ();
 	auto mem_var = writeAggr<Value::Pointer::intbitsize()> (val.size(),*builder,old_mem_var,ptr.getTerm (),val.getTerm ());
-	return MemoryValue(mem.getNextBlock(),mem_var);
+	return MemoryValue(mem.getNextBlock(),mem_var,mem.getMemorySpaceId(),mem.getAllocations());
       }
       
       std::ostream& MemoryValue::output(std::ostream& os) const {

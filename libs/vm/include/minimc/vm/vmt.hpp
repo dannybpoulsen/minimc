@@ -36,6 +36,7 @@ namespace MiniMC {
     
     enum class FlagType {
       AssertViolated = 0,
+      InvalidAccess = 1,
     };
     
     
