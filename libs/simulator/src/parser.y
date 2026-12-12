@@ -98,11 +98,11 @@ prgm : START_SIMULATION {context.builder.startSimulation ();} |
        STEP {context.builder.step ();} |
        SEARCH {context.builder.search ();} |
        SYMBOLIC {context.builder.makeSymbolic();} | 
-       CEVAL proc_expr  {context.builder.evalExpression (context.ebuilder.get());} |
+       CEVAL proc_expr  {context.builder.evalExpression (context.ebuilder.get(),context.proc);context.proc = 0;}  |
        CEVAL SYMBOL_STRING  proc_expr  {
       auto smt = MiniMC::Support::SMT::SMTSolverRepository::get().getBackend ($2);
       if (smt) {
-	context.builder.evalExpression(context.ebuilder.get(),smt.value().makeContext());
+	context.builder.evalExpression(context.ebuilder.get(),context.proc,smt.value().makeContext()); ;context.proc = 0;
       }
       else {
 	context.os << "Unknown SMT Solver " << $2;
@@ -110,11 +110,11 @@ prgm : START_SIMULATION {context.builder.startSimulation ();} |
       }
      } |
       
-     SEVAL proc_expr {context.builder.sevalExpression (context.ebuilder.get());}|
+     SEVAL proc_expr {context.builder.sevalExpression (context.ebuilder.get(),context.proc); ;context.proc = 0;} |
      
      error  {context.builder.skip ();}
 
-proc_expr : POS_NUMBER { context.proc = $1; } expr {context.proc=0;}
+proc_expr : POS_NUMBER { context.proc = $1; } expr 
           |  expr
 
 expr :  UI8 POS_NUMBER {context.ebuilder.I8 ($2);}

@@ -260,12 +260,12 @@ namespace MiniMC {
 	cmd = std::make_unique<SearchCommand> (os);
       }
 
-      void evalExpression (const MiniMC::Model::Value_ptr& v, const SMTLib::Context_ptr context = nullptr) {
-	cmd = std::make_unique<EvalExpression> (os,v, 0,context);
+      void evalExpression (const MiniMC::Model::Value_ptr& v, std::size_t p, const SMTLib::Context_ptr context = nullptr) {
+	cmd = std::make_unique<EvalExpression> (os,v, p,context);
       }
       
-      void sevalExpression (const MiniMC::Model::Value_ptr& v) {
-	cmd = std::make_unique<SymbEvalExpression> (os,v);
+      void sevalExpression (const MiniMC::Model::Value_ptr& v, std::size_t p) {
+	cmd = std::make_unique<SymbEvalExpression> (os,v,p);
       }
       
       void makeSymbolic ( ) {
