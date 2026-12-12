@@ -41,13 +41,7 @@ namespace MiniMC {
     struct PointerHelper {
       PointerHelper(SMTLib::TermBuilder* b) : builder(b) {}
 
-      SMTLib::Term_ptr isStackConstraint(SMTLib::Term_ptr& term) {
-        // Extract last eight bits;
-        auto stack_seg = builder->buildTerm(SMTLib::Ops::Extract, {term}, {55, 48});
-        auto stack_id = builder->makeBVIntConst(static_cast<MiniMC::Model::seg_t>(MiniMC::Model::PointerSegments::Stack), 8);
-        return builder->buildTerm(SMTLib::Ops::Equal, {stack_seg, stack_id});
-      }
-
+      
       SMTLib::Term_ptr baseValue(SMTLib::Term_ptr& term) {
         return builder->buildTerm(SMTLib::Ops::Extract, {term}, {47, 32});
       }
@@ -60,11 +54,9 @@ namespace MiniMC {
       SMTLib::Term_ptr makeHeapPointer(MiniMC::Model::base_t base,
                                        MiniMC::Model::offset_t offset,
                                        MiniMC::Model::memory_space_t memory_space = 0) {
-
-        auto segment = static_cast<MiniMC::Model::seg_t>(
-          (static_cast<MiniMC::Model::seg_t>(memory_space) << 8) |
-          static_cast<MiniMC::Model::seg_t>(MiniMC::Model::PointerSegments::Heap));
-        auto stack_term = builder->makeBVIntConst(segment, 8 * sizeof(MiniMC::Model::seg_t));
+	
+        auto segment = MiniMC::Model::ProvenanceHelper<MiniMC::Model::seg_t> {MiniMC::Model::PointerSegments::Heap,memory_space};
+	auto stack_term = builder->makeBVIntConst(segment, 8 * sizeof(MiniMC::Model::seg_t));
         auto base_term = builder->makeBVIntConst(base, 8 * sizeof(MiniMC::Model::base_t));
         auto offset_term = builder->makeBVIntConst(offset, 8 * sizeof(MiniMC::Model::offset_t));
 

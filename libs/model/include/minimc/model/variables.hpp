@@ -21,18 +21,44 @@
 #include <ranges>
 #include <experimental/array>
 #include <stack>
+#include <type_traits>
 
 
 namespace MiniMC {
     
   namespace Model {
 
-    enum class PointerSegments {
-      Stack = 'D',
-      Heap = 'H',
-      Location = 'L',
-      Function = 'F'
+    enum class PointerSegments : BV8 {
+      Heap,
+      Location,
+      Function
     };
+
+    inline std::ostream& operator<<(std::ostream& os, PointerSegments p) {
+      switch (p) {
+      case PointerSegments::Heap:
+	return os << std::string ("H");
+      case PointerSegments::Location:
+        return os << std::string ("L");
+      case PointerSegments::Function:
+        return os << std::string ("F");
+      default:
+        return os << std::string ("?");
+      }
+    }
+
+    inline MiniMC::IO::ostream& operator<<(MiniMC::IO::ostream& os, PointerSegments p) {
+      switch (p) {
+      case PointerSegments::Heap:
+	return os << std::string ("H");
+      case PointerSegments::Location:
+        return os << std::string ("L");
+      case PointerSegments::Function:
+        return os << std::string ("F");
+      default:
+        return os << std::string ("?");
+      }
+    }
     
   using seg_t = BV16;//decltype(pointer_t::segment);
   using base_t = BV16;//decltype(pointer_t::base);
@@ -40,11 +66,44 @@ namespace MiniMC {
   using proc_t = base_t;
   using offset_t = BV32; // decltype(pointer_t::offset);
   using memory_space_t = BV8;
-    
-  
 
-  
-  template <typename seg_t = BV16,
+
+    
+        
+    
+    template<typename seg_t>  requires (sizeof (seg_t) >= sizeof (std::underlying_type_t<PointerSegments>))
+    struct ProvenanceHelper {
+      ProvenanceHelper(seg_t t) : segment(t) {}
+
+      ProvenanceHelper(PointerSegments psegment, memory_space_t memspace) {
+	if constexpr (sizeof (seg_t) > sizeof (std::underlying_type_t<PointerSegments>)) {
+          segment = static_cast<std::underlying_type_t<PointerSegments>>(psegment) | ((static_cast<seg_t>(memspace)) << sizeof(PointerSegments) * 8);
+        } else {
+	  segment = static_cast<std::underlying_type_t<PointerSegments>>(psegment);
+	}
+      }
+
+
+      PointerSegments pointer_segment() {
+        if constexpr (sizeof (seg_t) > sizeof (std::underlying_type_t<PointerSegments>)) 
+	  return static_cast<PointerSegments> (segment & ~(std::underlying_type_t<PointerSegments>{0}));
+        else
+          return static_cast<PointerSegments> (segment);
+      }
+      
+      memory_space_t memspace() {
+	if constexpr (sizeof (seg_t) > sizeof (std::underlying_type_t<PointerSegments>))
+          return static_cast<memory_space_t> (segment >> (sizeof(PointerSegments) * 8));
+        else
+          return 0;
+      }
+
+      operator seg_t() const {return segment;}
+      
+      seg_t segment;
+    };
+    
+    template <typename seg_t = BV16,
             typename base_t = BV16,
             typename offset_t = BV32,
             typename Ptrbv = BV64>
@@ -88,18 +147,18 @@ namespace MiniMC {
     }
 
     memory_space_t getMemorySpaceId() const {
-      if constexpr (sizeof(seg_t) > 1) {
+      /*if constexpr (sizeof(seg_t) > 1) {
         return static_cast<memory_space_t>(segment >> 8);
       }
-      return 0;
+      return 0;*/
+      return ProvenanceHelper<seg_t> {segment}.memspace();
     }
 
     void setMemorySpaceId(memory_space_t id) {
       if constexpr (sizeof(seg_t) > 1) {
         segment = static_cast<seg_t>((segment & 0xFF) | (static_cast<seg_t>(id) << 8));
-      } else {
-        (void)id;
       }
+     
     }
 
     static auto makeFunctionPointer (func_t f) {
@@ -120,21 +179,15 @@ namespace MiniMC {
 
     static auto makeHeapPointer (base_t f,offset_t o, memory_space_t memory_space = 0) {
       pointer_struct<seg_t,base_t,offset_t,Ptrbv> ptr{};
-      ptr.segment = static_cast<decltype(ptr.segment)> (PointerSegments::Heap);
-      ptr.setMemorySpaceId(memory_space);
+      //ptr.segment = static_cast<decltype(ptr.segment)> (PointerSegments::Heap);
+      //ptr.setMemorySpaceId(memory_space);
+      ptr.segment = ProvenanceHelper<seg_t> {PointerSegments::Heap,memory_space};
       ptr.base = f;
       ptr.offset = o;
       return ptr;
     }
 
-    static auto makeStackPointer (base_t f,offset_t o) {
-      pointer_struct<seg_t,base_t,offset_t,Ptrbv> ptr{};
-      ptr.segment = static_cast<decltype(ptr.segment)> (PointerSegments::Stack);
-      ptr.base = f;
-      ptr.offset = o;
-      return ptr;
-    }
-
+    
     static auto makeNullPointer () {
       pointer_struct<seg_t,base_t,offset_t,Ptrbv> ptr{};
       ptr.segment = 0;
@@ -207,7 +260,7 @@ namespace MiniMC {
     if (is_null(p)) {
       return os << std::string("nullptr", 7);
     }
-    os << static_cast<BV8>(p.getSegment());
+    os << p.getSegment();
     if (p.getMemorySpaceId() != 0) {
       os << "@" << static_cast<unsigned>(p.getMemorySpaceId());
     }

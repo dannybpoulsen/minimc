@@ -6,6 +6,16 @@ The C++23 project includes input front ends for MiniMC's own format, LLVM, and W
 
 At the model level, `ProgramLinker` accumulates complete programs with `addProgram` and combines them with `link()`. It preserves distinct fully qualified function names, rejects duplicate fully qualified names, and remaps function and heap identities in references and entry points. Symbolic function references can resolve against any added program; numeric IDs are interpreted within their source program. Programs are referenced, not owned, and must remain alive while the linker is used. Linking does not modify its inputs; failures are returned as `LinkError`. The two-input `linkPrograms` function remains available as a convenience wrapper. Packed aggregate or memory initializers are rejected if identity remapping would require relocating references embedded in their raw bytes.
 
+## Pointer representation and heap provenance
+
+MiniMC pointers are packed as a segment, base, and offset. A 64-bit pointer uses 16 bits for the segment, 16 bits for the base, and 32 bits for the offset; a 32-bit pointer uses 8, 8, and 16 bits respectively. The segment identifies the pointer kind (`'D'` for stack, `'H'` for heap, `'L'` for locations, and `'F'` for functions). Heap segments also identify the memory space that owns the allocation.
+
+The untagged `'H'` segment denotes the default memory space, ID 0. For nonzero IDs, the segment's high bit marks a provenance-tagged heap pointer and the remaining segment bits encode the ID. Pointer32 uses IDs 1-128. Pointer64 uses IDs 1-32,640; its encoding skips segment values ending in the legacy heap marker byte (`0x48`), so tagged values remain distinct from the older 64-bit representation, where the memory-space ID occupied the upper byte and the lower byte was `'H'`. That legacy form is still recognized when decoding pointers.
+
+When linking programs, MiniMC assigns distinct memory-space IDs to their initial heap memories and carries the corresponding ID in heap pointers. Pointer arithmetic preserves the segment and its provenance. Converting a Pointer64 with an ID above 128 to Pointer32 cannot preserve that ID; concrete conversion reports an error, while symbolic conversion produces a non-heap sentinel segment.
+
+The memory operand on a load, store, or other memory instruction still selects the memory being operated on. Pointer provenance identifies the owning heap space; it does not redirect an operation to another memory. A pointer from a different space is not valid for the selected memory, even if its base value matches an allocation there.
+
 The `minimc-link` executable links input files using MiniMC's command plugin system. The first file is positional; additional files are supplied as a multi-token option:
 
 ```sh

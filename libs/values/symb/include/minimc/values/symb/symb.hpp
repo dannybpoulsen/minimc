@@ -564,9 +564,10 @@ namespace MiniMC {
 	  MiniMC::Model::ExpressionBuilder builder;
 	  
 	  builder.I64(0);
-	  builder.I16(static_cast<MiniMC::BV16>(
-            (static_cast<MiniMC::BV16>(mem.getMemorySpaceId()) << 8) |
-            static_cast<MiniMC::BV16>(MiniMC::Model::PointerSegments::Heap)));
+          builder.I16(static_cast<MiniMC::BV16>(
+						MiniMC::Model::ProvenanceHelper<MiniMC::BV16>{
+						  MiniMC::Model::PointerSegments::Heap,
+						  mem.getMemorySpaceId ()}));
 	  builder.pushI64Type();
 	  builder.ZExt();
 	  builder.I64 (64-16);
