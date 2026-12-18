@@ -99,35 +99,38 @@ namespace MiniMC {
             writeFunction(var);
         }
 
-	
-        std::vector<MiniMC::Model::Symbol> params;
-	
-        auto main_func_symbol = _internal->frame.makeSymbol("_main");
-	_internal->frame = _internal->frame.create("_main");
-	
-	for (auto var : prgm.getVars()) {
-	  std::string name = var.getName();
-	  
-	  auto symb = _internal->frame.resolve(name).value();
-	  auto reg = std::get<MiniMC::Model::Register_ptr> (symb.getUserData());
-	  if (var.isParamter()) {
-	    auto preg = _internal->frame.makeRegister(
-	        name, makeType(var.getType()), MiniMC::Model::RegType::Local);
-	    params.push_back(preg->getSymbol());
-	    static_cast<MiniMC::Model::ExpressionBuilder&>(_internal->builder) << preg;
-	    _internal->builder.Assign(reg);
-	  }
-	  
-	}
 
-	if (!params.empty())
-	  _internal->builder.InstrSequence();
-	prgm.getStmt().accept (*this);
-	if (!params.empty())
-	  _internal->builder.Sequence();
-	auto cfa = MiniMC::Model::VIL::VILtoCFA{}.convert(*_internal->builder.getStatement(),_internal->frame);
-	_internal->prgm.addFunction(main_func_symbol, params, MiniMC::Model::VoidType::get(),  std::move(cfa), false, _internal->frame);
-	_internal->prgm.addEntryPoint(main_func_symbol);
+        if (prgm.hasStmt ()) {
+	
+	  std::vector<MiniMC::Model::Symbol> params;
+	  
+	  auto main_func_symbol = _internal->frame.makeSymbol("_main");
+	  _internal->frame = _internal->frame.create("_main");
+	  
+	  for (auto var : prgm.getVars()) {
+	    std::string name = var.getName();
+	    
+	    auto symb = _internal->frame.resolve(name).value();
+	    auto reg = std::get<MiniMC::Model::Register_ptr> (symb.getUserData());
+	    if (var.isParamter()) {
+	      auto preg = _internal->frame.makeRegister(
+							name, makeType(var.getType()), MiniMC::Model::RegType::Local);
+	      params.push_back(preg->getSymbol());
+	      static_cast<MiniMC::Model::ExpressionBuilder&>(_internal->builder) << preg;
+	      _internal->builder.Assign(reg);
+	    }
+	    
+	  }
+	  if (!params.empty())
+	    _internal->builder.InstrSequence();
+	  
+          prgm.getStmt().accept (*this);
+	  if (!params.empty())
+	    _internal->builder.Sequence();
+	  auto cfa = MiniMC::Model::VIL::VILtoCFA{}.convert(*_internal->builder.getStatement(),_internal->frame);
+	  _internal->prgm.addFunction(main_func_symbol, params, MiniMC::Model::VoidType::get(),  std::move(cfa), false, _internal->frame);
+          _internal->prgm.addEntryPoint(main_func_symbol);
+	}
         return std::move(_internal->prgm);
       }
 
